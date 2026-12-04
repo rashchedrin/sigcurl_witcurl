@@ -49,3 +49,20 @@ only `@types/bun`.
 Bend is invoked as `bun --no-env-file ~/apps/bend2/src/bend2/main.ts`, with
 `BEND_NO_TELEMETRY=1` (see `run.sh`). Run this way from a checkout, Bend
 reads any `bunfig.toml` it finds, so run it only on trusted directories.
+
+## For `--verdict`: Lean 4.34.0
+
+`bend --verdict` re-checks the proofs with BendTT, Bend's small kernel. The
+kernel's soundness is proven in Lean (`bend2/bendtt.lean`), and the kernel
+itself is built from that file with Lean v4.34.0.
+
+- Source: the GitHub release asset `lean-4.34.0-linux.tar.zst` from
+  `leanprover/lean4`.
+- Check: its sha256,
+  `caaa98356098c85dc0fcbbd28e1ec66f39eb6551829972b752ff20e1286b646b`, matches
+  the `digest` that the GitHub API publishes for that asset.
+  - The archive itself is not signed. This check only proves the bytes are
+    the ones GitHub serves for that release.
+- Unpacked to `~/apps/bend2/toolchain/lean/lean-4.34.0-linux`.
+  - `run.sh laws` puts its `bin` first on `PATH`.
+  - Bend caches the built kernel in `~/.bend/bendtt/<hash>/bendtt`.

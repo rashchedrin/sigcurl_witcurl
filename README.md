@@ -99,8 +99,11 @@ copy of it. `laws/LAWS.bend` states the laws and `laws/PROOF.bend` proves them.
 | `inclusion_sound`: if an audit path climbs from `h` to the root, `h` is in the tree | model (symbolic hashes) | proven |
 | `leaf_not_node`: leaf and node hashes never collide | model | proven |
 
-(The status column is filled in by `./run.sh laws`. See the last section if
-it doesn't print ALL PROOFS CHECK.)
+As of the first commit, Bend2's checker prints **ALL PROOFS CHECK** for
+`laws/PROOF.bend`. The second check, `--verdict`, runs BendTT, the kernel with
+the Lean proof; it is wired into `./run.sh laws`. `./run.sh laws` also
+recompiles `core.bend` and fails if the result differs from the committed
+`core.mjs`, so the code that runs is the code that was proven.
 
 **Only tested, not proven** (`test/`):
 

@@ -1,0 +1,60 @@
+// The bridge to the proven core. laws/core.mjs is compiled from
+// laws/core.bend (`./run.sh build-core`); the decisions below are made by
+// that code, the code LAWS.bend's laws are proven about, not by a
+// TypeScript twin of it.
+
+import Core from "../laws/core.mjs";
+
+import type { KeyOp } from "./events.ts";
+
+export type Checks = {
+  sig: boolean; // the event's signature verifies under its signer key
+  incl: boolean; // the event is in every log we used, by a verified Merkle proof
+  quorum: boolean; // enough independent logs name this same event
+  trusted: boolean; // the publisher is in the trust store or the lockfile
+  key: boolean; // the signer key is active in the publisher's key history
+  hash: boolean; // the fetched bytes hash to the event's content hash
+  fresh: boolean; // log heads are fresh, consistent, and not equivocating
+  lock: boolean; // the lockfile's pin, if any, agrees
+  ver: boolean; // the version is not older than the pinned one
+};
+
+export const REASONS: Record<number, string> = {
+  1: "bad publisher signature",
+  2: "not provably in the logs",
+  3: "no quorum of logs agrees on this release",
+  4: "untrusted publisher",
+  5: "signing key is not active (revoked, rotated out, or never added)",
+  6: "content hash mismatch",
+  7: "stale, inconsistent or equivocating log",
+  8: "does not match the lockfile",
+  9: "rollback: older than the pinned version",
+};
+
+export type Verdict = { run: true } | { run: false; code: number; reason: string };
+
+type BendVal = { $: string; [k: string]: unknown };
+
+const C = Core as unknown as Record<string, (...a: unknown[]) => unknown>;
+
+export function decide(c: Checks): Verdict {
+  const v = C.decide(c.sig, c.incl, c.quorum, c.trusted, c.key, c.hash, c.fresh, c.lock, c.ver) as BendVal;
+  if (v.$ === "Run") return { run: true };
+  const code = Number(v.code);
+  return { run: false, code, reason: REASONS[code] ?? `refused (${code})` };
+}
+
+export function versionOk(pinned: number, offered: number): boolean {
+  return C.version_ok(pinned, offered) as boolean;
+}
+
+function list(xs: unknown[]): unknown {
+  let r: unknown = { $: "Nil" };
+  for (let i = xs.length - 1; i >= 0; i--) r = { $: "Con", head: xs[i], tail: r };
+  return r;
+}
+
+export function keyActive(ops: KeyOp[], id: number): boolean {
+  const xs = ops.map((o) => (o.op === "add" ? { $: "Add", id: o.id } : { $: "Revoke", id: o.id }));
+  return C.key_active(list(xs), id) as boolean;
+}

@@ -1,0 +1,176 @@
+# dcurl
+
+`curl https://x.sh | sh` runs whatever bytes one server sends, at that moment,
+to whoever asks. dcurl runs a script only after **several independent logs
+agree** that a **publisher you trust** published **exactly these bytes**, as
+the **newest release you haven't already moved past**, signed with a **key the
+publisher hasn't revoked**. Then it runs the script **in a sandbox**.
+
+There is no blockchain. Like Certificate Transparency, dcurl uses a few
+independently run, append-only Merkle logs. Anyone can check them, and nobody
+has to agree on consensus. The core object is the **publication event**: a
+signed statement that `name@version` is the blob with this sha256.
+
+## Run
+
+```bash
+./run.sh help                 # the CLI (needs Node 24+, bubblewrap)
+./run.sh test                 # the test suite
+./run.sh laws                 # check the laws in Bend2, then with its Lean-proven kernel
+./run.sh build-core           # compile laws/core.bend to laws/core.mjs
+```
+
+A quick tour, on one machine:
+
+```bash
+./run.sh node --dir /tmp/l0 --port 7000 &      # prints its key
+./run.sh node --dir /tmp/l1 --port 7001 &
+./run.sh log add http://127.0.0.1:7000 <key0>
+./run.sh log add http://127.0.0.1:7001 <key1>
+./run.sh keygen root.json && ./run.sh genesis --root root.json   # prints the publisher id
+./run.sh keygen sign.json && ./run.sh key add <sign-pubkey> --root root.json
+./run.sh publish install.sh --name hello --version 1 --key sign.json --publisher <id>
+./run.sh trust <id> "hello's author"
+./run.sh run hello -- --flag      # verify, then run sandboxed
+./run.sh lock hello               # pin it in ./dcurl.lock
+```
+
+## How it works
+
+- **Content addressing.** An event names the artifact by its sha256. Any mirror
+  can serve the bytes, and dcurl rejects any bytes that don't hash to that value.
+- **Publisher signatures and keys.** A publisher is identified by its genesis
+  root key. The root key adds, revokes and rotates the signing keys, through
+  logged key events that form a hash chain. **A revocation is permanent.** It
+  also cancels the revoked key's earlier signatures, so a stolen key's
+  releases stop verifying once the publisher revokes it.
+- **Transparency logs.** Each log is an RFC 9162 Merkle tree with signed tree
+  heads (STHs), re-signed every 30 seconds.
+  - The client mirrors each log in full. Every time, it recomputes the root
+    from every entry and checks a consistency proof against the last STH it
+    saw. It also checks an inclusion proof for the event it is about to use.
+  - Indexes and the log's own policy checks are never trusted. Each event's
+    name chain (the `prev` hash and a strictly rising version) and the key
+    history are replayed locally.
+- **Quorum.** At least `quorum` logs (default 2) must name the same event as
+  the newest release. If a newer release lacks a quorum, dcurl refuses rather
+  than fall back to an older one, so a log that withholds updates (a "freeze")
+  cannot pin you to an old version.
+- **Freshness.** dcurl refuses STHs older than `max_age_s` (default 1h), STHs
+  from the future, and logs that shrink.
+- **Gossip.** Every node keeps the STHs it has seen of every log. Nodes pull
+  STHs from their peers and run consistency checks on them. Clients push their
+  STHs to every node and pull back what the nodes saw. Two signed STHs from one
+  log that contradict each other prove that the log showed different histories
+  to different parties (equivocation). That log is then excluded, and the
+  release is refused.
+- **Lockfile.** `dcurl.lock` pins the publisher, version, content hash and
+  event hash of each package. dcurl refuses:
+  - a different publisher;
+  - the same version with other bytes;
+  - any version older than the pinned one (no rollback).
+- **Refuse by default.** A publisher must be in your trust store or your
+  lockfile before anything runs.
+- **Sandbox.** The script runs under bubblewrap. By default it gets:
+  - fresh namespaces;
+  - no network;
+  - a read-only `/usr`;
+  - no home directory;
+  - an empty `/tmp`;
+  - a clean environment;
+  - one writable `/work`.
+
+  Use `--net`, `--rw <dir>` and `--ro <dir>` to grant more.
+
+## What is proven, what is tested
+
+The decision to run is made by Bend2 code: `laws/core.bend`, compiled to
+`laws/core.mjs`. `src/core.ts` calls that compiled code, not a TypeScript
+copy of it. `laws/LAWS.bend` states the laws and `laws/PROOF.bend` proves them.
+
+| Law | Kind | Status |
+|---|---|---|
+| `verify_before_exec`: the core says Run exactly when all nine checks passed | about running code | proven |
+| `no_rollback`: a version passes only if it is ≥ the pinned one | about running code | proven |
+| `pin_monotone`: the pin never decreases, for any sequence of offers | about running code | proven |
+| `revoked_forever`: after `Revoke k`, no later history makes `k` active | about running code | proven |
+| `append_only`: appending keeps the old log as a prefix | model (lists) | proven |
+| `prefix_trans`: verified log views chain, so keeping only the latest is enough | model | proven |
+| `inclusion_sound`: if an audit path climbs from `h` to the root, `h` is in the tree | model (symbolic hashes) | proven |
+| `leaf_not_node`: leaf and node hashes never collide | model | proven |
+
+(The status column is filled in by `./run.sh laws`. See the last section if
+it doesn't print ALL PROOFS CHECK.)
+
+**Only tested, not proven** (`test/`):
+
+- the RFC 9162 index arithmetic in `src/merkle.ts`, which is checked against
+  brute force for every tree size up to 40, along with tampering cases;
+- SHA-256 and Ed25519 (node:crypto / OpenSSL);
+- canonical JSON;
+- HTTP, mirroring, gossip and the quorum tally;
+- the bridge that turns evidence into the nine booleans the core reads;
+- the sandbox.
+
+The laws guarantee that **if** the booleans are right, the verdict is right.
+They do not guarantee that the TypeScript computed the booleans correctly.
+The Merkle and log laws hold in the symbolic model, where hash collisions are
+assumed impossible, and their link to the byte-level code is a design argument
+backed by tests.
+
+Bend2's own caveats also apply. Its compiler is young and largely
+AI-written, and only `--verdict`'s kernel has a Lean proof. The
+`.bend`→kernel translation and the JS backend are not proven.
+
+## Threat model
+
+**dcurl defends against:**
+
+- a compromised download server or mirror, and MITM (content hash);
+- a forged release (signature + publisher trust);
+- a single malicious or broken log:
+  - equivocating: caught by gossip and consistency proofs;
+  - rewriting history: caught by consistency proofs and full root recompute;
+  - withholding or freezing: caught by quorum and freshness;
+- rollback to an old vulnerable version (lockfile + version check);
+- a stolen signing key, once the publisher revokes it (revocation is
+  permanent, and the root key can rotate);
+- silent targeted attacks: every release is public in several logs, so
+  serving a backdoor to just one victim leaves evidence.
+
+**dcurl cannot fix:**
+
+- **A malicious or coerced publisher.** dcurl proves *who* published *what*,
+  not that it is safe. The sandbox limits the damage, and the logs make the
+  release public and attributable, but it still ran.
+- **Trust-on-first-use mistakes.** If you `dcurl trust` the wrong publisher id,
+  everything verifies. Get ids out of band.
+- **Colluding logs.** If `quorum` or more logs collude and you never gossip
+  with an honest node, they can show you a consistent fake view. Pick
+  independent operators and raise the quorum.
+- **Sybil and eclipse attacks.** If an attacker controls your whole network
+  view, including your config of logs and gossip peers, gossip finds nothing.
+  dcurl has no global membership. You choose the logs.
+- **Stolen root keys.** If an attacker gets the root key and rotates it before
+  the publisher does, the publisher loses the identity. Keep root keys offline.
+- **Revocation lag.** Releases signed by a stolen key verify until the
+  publisher revokes that key and the revocation reaches a log you read.
+- **Sandbox escapes.** bubblewrap shares the kernel. Granting `--net`, `--rw`
+  or `--ro` widens what the script can reach. Installers that need root don't
+  fit this model.
+- **Unmonitored logs.** Nobody is alerted to a release they didn't make unless
+  someone watches the logs. Publishers should watch their own names.
+- **Clock attacks** on the freshness window, and **DoS**: an unavailable
+  quorum means dcurl refuses, which is safe but annoying.
+
+## Layout
+
+```
+laws/core.bend    the decision core (runs)        laws/LAWS.bend   the laws
+laws/SPEC.bend    definitions the laws use        laws/PROOF.bend  the proofs
+laws/core.mjs     core.bend compiled (generated)
+src/merkle.ts     RFC 9162 trees and proofs       src/events.ts    events, keys, STHs
+src/node.ts       log node + gossip               src/client.ts    verifying client
+src/publisher.ts  publisher side                  src/sandbox.ts   bubblewrap
+src/cli.ts        the CLI                         INSTALL.md       how Bend2 was installed
+```

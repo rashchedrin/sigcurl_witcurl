@@ -1,0 +1,426 @@
+# The proofs of LAWS.bend. Lemmas first, then one def per law.
+#
+#   bend laws/PROOF.bend --verdict
+
+import Base
+import ./core.bend as Core
+import ./SPEC.bend as Spec
+import ./LAWS.bend as Laws
+
+# Toolkit
+# -------
+
+def bdisc(b: Bool) -> Type:
+  match b:
+    case False{}:
+      Unit
+    case True{}:
+      Empty
+
+def tdisc(b: Bool) -> Type:
+  match b:
+    case False{}:
+      Empty
+    case True{}:
+      Unit
+
+# False is not True
+def ft(e: {False{} == True{} : Bool}) -> Empty:
+  %e : bdisc(_)
+  Unit{}
+
+# True is not False
+def tf(e: {True{} == False{} : Bool}) -> Empty:
+  %e : tdisc(_)
+  Unit{}
+
+def or_true(b: Bool) -> {Bool.or(b, True{}) == True{} : Bool}:
+  match b:
+    case False{}:
+      {==}
+    case True{}:
+      {==}
+
+def or_false_l(a: Bool, -b: Bool, e: {Bool.or(a, b) == False{} : Bool}) -> {a == False{} : Bool}:
+  match a:
+    case False{}:
+      {==}
+    case True{}:
+      Empty.absurd({True{} == False{} : Bool}, tf(e))
+
+def or_false_r(a: Bool, -b: Bool, e: {Bool.or(a, b) == False{} : Bool}) -> {b == False{} : Bool}:
+  match a:
+    case False{}:
+      e
+    case True{}:
+      Empty.absurd({b == False{} : Bool}, tf(e))
+
+# Order
+# -----
+
+def le_refl(a: Nat) -> Spec.LE(a, a):
+  match a:
+    case 0n:
+      Unit{}
+    case 1n+x:
+      le_refl(x)
+
+def le_trans(a: Nat, b: Nat, c: Nat, ab: Spec.LE(a, b), bc: Spec.LE(b, c)) -> Spec.LE(a, c):
+  match a:
+    case 0n:
+      Unit{}
+    case 1n+x:
+      match b:
+        case 0n:
+          Empty.absurd(Spec.LE(1n+x, c), ab)
+        case 1n+y:
+          match c:
+            case 0n:
+              Empty.absurd(Spec.LE(1n+x, 0n), bc)
+            case 1n+z:
+              le_trans(x, y, z, ab, bc)
+
+def le_pin_next(p: Nat, o: Nat) -> Spec.LE(p, Core.pin_next(p, o)):
+  match p o:
+    case 0n o0:
+      Unit{}
+    case 1n+x 0n:
+      le_refl(x)
+    case 1n+x 1n+y:
+      le_pin_next(x, y)
+
+# Nat equality
+# ------------
+
+def eq_refl(k: Nat) -> {Core.nat_eq(k, k) == True{} : Bool}:
+  match k:
+    case 0n:
+      {==}
+    case 1n+x:
+      eq_refl(x)
+
+def eq_sound(a: Nat, b: Nat, e: {Core.nat_eq(a, b) == True{} : Bool}) -> {a == b : Nat}:
+  match a b:
+    case 0n 0n:
+      {==}
+    case 0n 1n+q:
+      Empty.absurd({0n == 1n+q : Nat}, ft(e))
+    case 1n+p 0n:
+      Empty.absurd({1n+p == 0n : Nat}, ft(e))
+    case 1n+p 1n+q:
+      Equal.cong(Nat, Nat, n => 1n+n, p, q, eq_sound(p, q, e))
+
+# Removal
+# -------
+
+# k is gone from remove(k, xs)
+def gone.fin(-k: Nat, -h: Nat, -t: List<&2, Nat>, b: Bool, eb: {Core.nat_eq(k, h) == b : Bool},
+  rec: {Core.mem(k, Core.remove(k, t)) == False{} : Bool})
+  -> {Core.mem(k, Core.remove.put(b, h, Core.remove(k, t))) == False{} : Bool}:
+  match b:
+    case True{}:
+      rec
+    case False{}:
+      %Equal.sym(Bool, Core.nat_eq(k, h), False{}, eb) : {Bool.or(_, Core.mem(k, Core.remove(k, t))) == False{} : Bool}
+      rec
+
+def gone(+k: Nat, +xs: List<&2, Nat>) -> {Core.mem(k, Core.remove(k, xs)) == False{} : Bool}:
+  match xs:
+    case Nil{}:
+      {==}
+    case h <> t:
+      gone.fin(k, h, t, Core.nat_eq(k, h), {==}, gone(k, t))
+
+# removing j keeps an absent k absent
+def still_out.fin(-k: Nat, -j: Nat, -h: Nat, -t: List<&2, Nat>, b: Bool,
+  kh: {Core.nat_eq(k, h) == False{} : Bool},
+  rec: {Core.mem(k, Core.remove(j, t)) == False{} : Bool})
+  -> {Core.mem(k, Core.remove.put(b, h, Core.remove(j, t))) == False{} : Bool}:
+  match b:
+    case True{}:
+      rec
+    case False{}:
+      %Equal.sym(Bool, Core.nat_eq(k, h), False{}, kh) : {Bool.or(_, Core.mem(k, Core.remove(j, t))) == False{} : Bool}
+      rec
+
+def still_out(+k: Nat, +j: Nat, +xs: List<&2, Nat>, +out: {Core.mem(k, xs) == False{} : Bool})
+  -> {Core.mem(k, Core.remove(j, xs)) == False{} : Bool}:
+  match xs:
+    case Nil{}:
+      {==}
+    case h <> t:
+      still_out.fin(k, j, h, t, Core.nat_eq(j, h),
+        or_false_l(Core.nat_eq(k, h), Core.mem(k, t), out),
+        still_out(k, j, t, or_false_r(Core.nat_eq(k, h), Core.mem(k, t), out)))
+
+# Key states
+# ----------
+
+# k is revoked, and not active
+def Out(s: Core.KeyState, +k: Nat) -> Type:
+  match s:
+    case Core.KS{act, rev}:
+      ({Core.mem(k, rev) == True{} : Bool} & {Core.mem(k, act) == False{} : Bool})
+
+# adding k after it was revoked would need k == j, but j is not revoked
+def add.clash(+k: Nat, +j: Nat, -act: List<&2, Nat>, -rev: List<&2, Nat>, c: Bool,
+  ec: {Core.nat_eq(k, j) == c : Bool},
+  ri: {Core.mem(k, rev) == True{} : Bool},
+  gj: {Core.mem(j, rev) == False{} : Bool},
+  ao: {Core.mem(k, act) == False{} : Bool})
+  -> {Core.mem(k, j <> act) == False{} : Bool}:
+  match c:
+    case False{}:
+      %Equal.sym(Bool, Core.nat_eq(k, j), False{}, ec) : {Bool.or(_, Core.mem(k, act)) == False{} : Bool}
+      ao
+    case True{}:
+      kj = eq_sound(k, j, ec)
+      rj = Equal.cong(Nat, Bool, n => Core.mem(n, rev), k, j, kj)
+      tj = Equal.trans(Bool, True{}, Core.mem(k, rev), Core.mem(j, rev), Equal.sym(Bool, Core.mem(k, rev), True{}, ri), rj)
+      Empty.absurd({Core.mem(k, j <> act) == False{} : Bool}, tf(Equal.trans(Bool, True{}, Core.mem(j, rev), False{}, tj, gj)))
+
+def add.fin(+k: Nat, +j: Nat, -act: List<&2, Nat>, -rev: List<&2, Nat>, g: Bool,
+  eg: {Core.mem(j, rev) == g : Bool},
+  +ri: {Core.mem(k, rev) == True{} : Bool},
+  ao: {Core.mem(k, act) == False{} : Bool})
+  -> Out(Core.key_add(g, j, act, rev), k):
+  match g:
+    case True{}:
+      (ri, ao)
+    case False{}:
+      (ri, add.clash(k, j, act, rev, Core.nat_eq(k, j), {==}, ri, eg, ao))
+
+def revoke.in(+k: Nat, +j: Nat, -rev: List<&2, Nat>, ri: {Core.mem(k, rev) == True{} : Bool})
+  -> {Core.mem(k, j <> rev) == True{} : Bool}:
+  %Equal.sym(Bool, Core.mem(k, rev), True{}, ri) : {Bool.or(Core.nat_eq(k, j), _) == True{} : Bool}
+  or_true(Core.nat_eq(k, j))
+
+# any step keeps a revoked key revoked and inactive
+def step_keeps(+s: Core.KeyState, +op: Core.KeyOp, +k: Nat, inv: Out(s, k)) -> Out(Core.key_step(s, op), k):
+  match s:
+    case Core.KS{act, rev}:
+      match op:
+        case Core.Add{j}:
+          (ri, ao) = inv
+          add.fin(k, j, act, rev, Core.mem(j, rev), {==}, ri, ao)
+        case Core.Revoke{j}:
+          (ri, ao) = inv
+          (revoke.in(k, j, rev, ri), still_out(k, j, act, ao))
+
+def apply_keeps(+ops: List<&2, Core.KeyOp>, +s: Core.KeyState, +k: Nat, inv: Out(s, k))
+  -> Out(Core.key_apply(ops, s), k):
+  match ops:
+    case Nil{}:
+      inv
+    case op <> rest:
+      apply_keeps(rest, Core.key_step(s, op), k, step_keeps(s, op, k, inv))
+
+def apply_append(+before: List<&2, Core.KeyOp>, -after: List<&2, Core.KeyOp>, -s: Core.KeyState)
+  -> {Core.key_apply(List.append(&2, Core.KeyOp, before, after), s)
+      == Core.key_apply(after, Core.key_apply(before, s)) : Core.KeyState}:
+  match before:
+    case Nil{}:
+      {==}
+    case op <> rest:
+      apply_append(rest, after, Core.key_step(s, op))
+
+def revoke.self(+k: Nat, -rev: List<&2, Nat>) -> {Core.mem(k, k <> rev) == True{} : Bool}:
+  %Equal.sym(Bool, Core.nat_eq(k, k), True{}, eq_refl(k)) : {Bool.or(_, Core.mem(k, rev)) == True{} : Bool}
+  {==}
+
+# revoking k makes it revoked and inactive, from any state
+def revoke_out(+s: Core.KeyState, +k: Nat) -> Out(Core.key_step(s, Core.Revoke{k}), k):
+  match s:
+    case Core.KS{act, rev}:
+      (revoke.self(k, rev), gone(k, act))
+
+def out_inactive(+s: Core.KeyState, +k: Nat, o: Out(s, k)) -> {Core.key_state_active(s, k) == False{} : Bool}:
+  match s:
+    case Core.KS{act, rev}:
+      (ri, ao) = o
+      ao
+
+# Merkle model
+# ------------
+
+def hdisc(t: Spec.H) -> Type:
+  match t:
+    case Spec.HLeaf{x}:
+      Empty
+    case Spec.HNode{l, r}:
+      Unit
+
+def ldisc(t: Spec.H) -> Type:
+  match t:
+    case Spec.HLeaf{x}:
+      Unit
+    case Spec.HNode{l, r}:
+      Empty
+
+def node_not_leaf(-a: Spec.H, -b: Spec.H, -x: Nat, e: {Spec.HNode{a, b} == Spec.HLeaf{x} : Spec.H}) -> Empty:
+  %e : hdisc(_)
+  Unit{}
+
+def leaf_not_node(-x: Nat, -l: Spec.H, -r: Spec.H, e: {Spec.HLeaf{x} == Spec.HNode{l, r} : Spec.H}) -> Empty:
+  %e : ldisc(_)
+  Unit{}
+
+def left(t: Spec.H) -> Spec.H:
+  match t:
+    case Spec.HLeaf{x}:
+      Spec.HLeaf{x}
+    case Spec.HNode{l, r}:
+      l
+
+def right(t: Spec.H) -> Spec.H:
+  match t:
+    case Spec.HLeaf{x}:
+      Spec.HLeaf{x}
+    case Spec.HNode{l, r}:
+      r
+
+def occ_refl(+t: Spec.H) -> Spec.Occurs(t, t):
+  match t:
+    case Spec.HLeaf{x}:
+      {==}
+    case Spec.HNode{l, r}:
+      Inl{{==}}
+
+# from l == a, a occurs in l
+def occ_eq(-a: Spec.H, +l: Spec.H, e: {l == a : Spec.H}) -> Spec.Occurs(a, l):
+  %e : Spec.Occurs(_, l)
+  occ_refl(l)
+
+# a node's left child occurs wherever the node does
+def occ_sub_l(+a: Spec.H, +b: Spec.H, +t: Spec.H, o: Spec.Occurs(Spec.HNode{a, b}, t)) -> Spec.Occurs(a, t):
+  match t:
+    case Spec.HLeaf{x}:
+      Empty.absurd(Spec.Occurs(a, Spec.HLeaf{x}), node_not_leaf(a, b, x, o))
+    case Spec.HNode{l, r}:
+      match o:
+        case Inl{e}:
+          al = Equal.cong(Spec.H, Spec.H, n => left(n), Spec.HNode{a, b}, Spec.HNode{l, r}, e)
+          Inr{Inl{occ_eq(a, l, Equal.sym(Spec.H, a, l, al))}}
+        case Inr{Inl{ol}}:
+          Inr{Inl{occ_sub_l(a, b, l, ol)}}
+        case Inr{Inr{or}}:
+          Inr{Inr{occ_sub_l(a, b, r, or)}}
+
+# and so does its right child
+def occ_sub_r(+a: Spec.H, +b: Spec.H, +t: Spec.H, o: Spec.Occurs(Spec.HNode{a, b}, t)) -> Spec.Occurs(b, t):
+  match t:
+    case Spec.HLeaf{x}:
+      Empty.absurd(Spec.Occurs(b, Spec.HLeaf{x}), node_not_leaf(a, b, x, o))
+    case Spec.HNode{l, r}:
+      match o:
+        case Inl{e}:
+          br = Equal.cong(Spec.H, Spec.H, n => right(n), Spec.HNode{a, b}, Spec.HNode{l, r}, e)
+          Inr{Inr{occ_eq(b, r, Equal.sym(Spec.H, b, r, br))}}
+        case Inr{Inl{ol}}:
+          Inr{Inl{occ_sub_r(a, b, l, ol)}}
+        case Inr{Inr{or}}:
+          Inr{Inr{occ_sub_r(a, b, r, or)}}
+
+# Laws
+# ----
+
+def Laws.verify_before_exec(sig, incl, quorum, trusted, key, hash, fresh, lock, ver):
+  match sig:
+    case False{}:
+      {==}
+    case True{}:
+      match incl:
+        case False{}:
+          {==}
+        case True{}:
+          match quorum:
+            case False{}:
+              {==}
+            case True{}:
+              match trusted:
+                case False{}:
+                  {==}
+                case True{}:
+                  match key:
+                    case False{}:
+                      {==}
+                    case True{}:
+                      match hash:
+                        case False{}:
+                          {==}
+                        case True{}:
+                          match fresh:
+                            case False{}:
+                              {==}
+                            case True{}:
+                              match lock:
+                                case False{}:
+                                  {==}
+                                case True{}:
+                                  match ver:
+                                    case False{}:
+                                      {==}
+                                    case True{}:
+                                      {==}
+
+def Laws.no_rollback(p, o, ok):
+  match p o:
+    case 0n o0:
+      Unit{}
+    case 1n+x 0n:
+      ft(ok)
+    case 1n+x 1n+y:
+      Laws.no_rollback(x, y, ok)
+
+def Laws.pin_monotone(offers, p):
+  match offers:
+    case Nil{}:
+      le_refl(p)
+    case o <> os:
+      le_trans(p, Core.pin_next(p, o), Core.pin_all(os, Core.pin_next(p, o)),
+        le_pin_next(p, o), Laws.pin_monotone(os, Core.pin_next(p, o)))
+
+def Laws.revoked_forever(before, k, after):
+  +s0 = {Core.KS{Nil{}, Nil{}} : Core.KeyState}
+  e = apply_append(before, Core.Revoke{k} <> after, s0)
+  %Equal.sym(Core.KeyState, Core.key_apply(List.append(&2, Core.KeyOp, before, Core.Revoke{k} <> after), s0), Core.key_apply(Core.Revoke{k} <> after, Core.key_apply(before, s0)), e) : {Core.key_state_active(_, k) == False{} : Bool}
+  +s1 = {Core.key_apply(before, s0) : Core.KeyState}
+  out_inactive(Core.key_apply(after, Core.key_step(s1, Core.Revoke{k})), k,
+    apply_keeps(after, Core.key_step(s1, Core.Revoke{k}), k, revoke_out(s1, k)))
+
+def Laws.append_only(log, e):
+  match log:
+    case Nil{}:
+      Unit{}
+    case h <> t:
+      ({==}, Laws.append_only(t, e))
+
+def Laws.prefix_trans(a, b, c, ab, bc):
+  match a:
+    case Nil{}:
+      Unit{}
+    case h <> t:
+      match b:
+        case Nil{}:
+          Empty.absurd(Spec.Prefix(h <> t, c), ab)
+        case g <> u:
+          match c:
+            case Nil{}:
+              Empty.absurd(Spec.Prefix(h <> t, Nil{}), bc)
+            case f <> v:
+              (hg, tu) = ab
+              (gf, uv) = bc
+              (Equal.trans(Nat, h, g, f, hg, gf), Laws.prefix_trans(t, u, v, tu, uv))
+
+def Laws.inclusion_sound(path, h, root, e):
+  match path:
+    case Nil{}:
+      %e : Spec.Occurs(h, _)
+      occ_refl(h)
+    case Spec.SibR{s} <> rest:
+      occ_sub_l(h, s, root, Laws.inclusion_sound(rest, Spec.HNode{h, s}, root, e))
+    case Spec.SibL{s} <> rest:
+      occ_sub_r(s, h, root, Laws.inclusion_sound(rest, Spec.HNode{s, h}, root, e))
+
+def Laws.leaf_not_node(x, l, r):
+  e => leaf_not_node(x, l, r, e)

@@ -1,0 +1,97 @@
+# dcurl's laws. The human states them; PROOF.bend must prove them, and
+# `bend laws/PROOF.bend --verdict` must print ALL PROOFS CHECK.
+#
+# The first four are about defs that run: src/core.ts calls them, compiled
+# from core.bend, for every decision to run an artifact. The last three are
+# about models (lists, symbolic hashes) of what the TypeScript shell does
+# with real bytes; they justify the shell's design, and tests check the
+# shell against them.
+
+import Base
+import ./core.bend as Core
+import ./SPEC.bend as Spec
+
+# Verify before exec (runs)
+# -------------------------
+
+# LAW: the core answers Run exactly when every check passed: signature,
+# log inclusion, quorum of logs, trusted publisher, active key, content
+# hash, fresh and consistent log views, lockfile, no rollback
+law verify_before_exec:
+  for sig: Bool
+  for incl: Bool
+  for quorum: Bool
+  for trusted: Bool
+  for key: Bool
+  for hash: Bool
+  for fresh: Bool
+  for lock: Bool
+  for ver: Bool
+  {Spec.is_run(Core.decide(sig, incl, quorum, trusted, key, hash, fresh, lock, ver))
+    == Bool.and(sig, Bool.and(incl, Bool.and(quorum, Bool.and(trusted,
+       Bool.and(key, Bool.and(hash, Bool.and(fresh, Bool.and(lock, ver))))))))
+    : Bool}
+
+# No rollback (runs)
+# ------------------
+
+# LAW: a version passes only if it is at least the pinned one
+law no_rollback:
+  for +p: Nat
+  for +o: Nat
+  for ok: {Core.version_ok(p, o) == True{} : Bool}
+  Spec.LE(p, o)
+
+# LAW: the pin never goes down, whatever sequence of versions is offered
+law pin_monotone:
+  for +offers: List<&2, Nat>
+  for +p: Nat
+  Spec.LE(p, Core.pin_all(offers, p))
+
+# Revocation is forever (runs)
+# ----------------------------
+
+# LAW: once a key is revoked, no later history makes it active again
+law revoked_forever:
+  for +before: List<&2, Core.KeyOp>
+  for +k: Nat
+  for +after: List<&2, Core.KeyOp>
+  {Core.key_active(List.append(&2, Core.KeyOp, before, Core.Revoke{k} <> after), k) == False{} : Bool}
+
+# Append-only logs (model)
+# ------------------------
+
+# LAW: appending keeps the old log as a prefix of the new one
+law append_only:
+  for +log: List<&2, Nat>
+  for +e: Nat
+  Spec.Prefix(log, Spec.append(log, e))
+
+# LAW: prefixes chain, so a client that checked v1 -> v2 and v2 -> v3
+# needs to keep only v3
+law prefix_trans:
+  for +a: List<&2, Nat>
+  for +b: List<&2, Nat>
+  for +c: List<&2, Nat>
+  for ab: Spec.Prefix(a, b)
+  for bc: Spec.Prefix(b, c)
+  Spec.Prefix(a, c)
+
+# Merkle inclusion (model)
+# ------------------------
+
+# LAW: if an audit path climbs from h to the root, h is in the tree
+law inclusion_sound:
+  for +path: List<&2, Spec.Step>
+  for +h: Spec.H
+  for +root: Spec.H
+  for e: {Spec.climb(path, h) == root : Spec.H}
+  Spec.Occurs(h, root)
+
+# LAW: a leaf is never an inner node, so a proof cannot stop early and
+# pass an inner hash off as an entry
+law leaf_not_node:
+  for +x: Nat
+  for +l: Spec.H
+  for +r: Spec.H
+  {Spec.HLeaf{x} != Spec.HNode{l, r} : Spec.H}

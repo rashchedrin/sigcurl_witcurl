@@ -104,9 +104,10 @@ copy of it. `laws/LAWS.bend` states the laws and `laws/PROOF.bend` proves them.
 | `flag_blocks`: a trusted flag always blocks | about running code | proven |
 | `trusted_flag_blocks`: no number of other marks, before or after it, outweighs a trusted moderator's malicious mark | about running code | proven |
 
-As of the first commit, Bend2's checker prints **ALL PROOFS CHECK** for
-`laws/PROOF.bend`. The second check, `--verdict`, runs BendTT, the kernel with
-the Lean proof; it is wired into `./run.sh laws`. `./run.sh laws` also
+`./run.sh laws` prints **ALL PROOFS CHECK** twice for all 12 laws: once from
+Bend2's checker, and once from `--verdict`, which rechecks the proofs with
+BendTT, Bend's small kernel that comes with a Lean proof of soundness. The
+kernel was built locally with Lean 4.34.0 (see INSTALL.md). In between, it
 recompiles `core.bend` and fails if the result differs from the committed
 `core.mjs`, so the code that runs is the code that was proven.
 

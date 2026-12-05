@@ -40,6 +40,7 @@ Publisher:
 
 Log node:
   dcurl node --dir <dir> --port <p> [--host 127.0.0.1] [--peer <url>=<pubkey>]... [--gossip-ms 10000]
+             [--allow-private-targets 1]   (lcurl may witness private addresses: tests only)
 
 Environment: DCURL_HOME (default ~/.config/dcurl).`;
 
@@ -224,7 +225,8 @@ export async function main(argv: string[]): Promise<number> {
         const i = p.lastIndexOf("=");
         return { url: p.slice(0, i).replace(/\/$/, ""), key: p.slice(i + 1) };
       });
-      const n = new LogNode(path.resolve(need(a, "dir")), peers);
+      // --allow-private-targets 1: let lcurl witness private addresses (tests, LANs only)
+      const n = new LogNode(path.resolve(need(a, "dir")), peers, flag(a, "allow-private-targets") === "1");
       const port = Number(need(a, "port"));
       await n.listen(port, flag(a, "host") ?? "127.0.0.1", Number(flag(a, "gossip-ms") ?? 10_000));
       console.log(`dcurl log ${n.id}\n  key ${n.key.pub}\n  at  http://${flag(a, "host") ?? "127.0.0.1"}:${port}`);

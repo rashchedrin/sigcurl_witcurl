@@ -139,3 +139,64 @@ def key_state_active(s: KeyState, +k: Nat) -> Bool:
 # is key k active after the whole history?
 def key_active(ops: List<&2, KeyOp>, +k: Nat) -> Bool:
   key_state_active(key_apply(ops, KS{Nil{}, Nil{}}), k)
+
+# lcurl
+# -----
+# lcurl fetches a URL that only offers curl | sh, and runs it only after
+# several log nodes fetched it too, signed what they saw, and logged it.
+# The shell names each distinct content hash by a small Nat (its own copy
+# is own), so equal ids mean equal hashes.
+
+type LVerdict is Data:
+  LRun{}
+  LRefuse{code: Nat}
+
+# every witness saw the same bytes as we did
+def agree(+own: Nat, ws: List<&2, Nat>) -> Bool:
+  match ws:
+    case Nil{}:
+      True{}
+    case h <> t:
+      Bool.and(nat_eq(h, own), agree(own, t))
+
+# the codes: 1 a witness saw other bytes, 2 too few witnesses, 3 not
+# provably logged, 4 flagged by a trusted moderator
+def lcurl_go(agreed: Bool, enough: Bool, logged: Bool, flagged: Bool) -> LVerdict:
+  match agreed:
+    case False{}:
+      LRefuse{1n}
+    case True{}:
+      match enough:
+        case False{}:
+          LRefuse{2n}
+        case True{}:
+          match logged:
+            case False{}:
+              LRefuse{3n}
+            case True{}:
+              match flagged:
+                case True{}:
+                  LRefuse{4n}
+                case False{}:
+                  LRun{}
+
+# q witnesses at least: version_ok(q, n) is q <= n
+def lcurl_decide(+own: Nat, +ws: List<&2, Nat>, q: Nat, logged: Bool, flagged: Bool) -> LVerdict:
+  lcurl_go(agree(own, ws), version_ok(q, List.length(&2, Nat, ws)), logged, flagged)
+
+# a moderator's mark on the content: malicious or not
+type Mark is Data:
+  Mark{moderator: Nat, malicious: Bool}
+
+def mark_hits(m: Mark, +trusted: List<&2, Nat>) -> Bool:
+  match m:
+    case Mark{mo, mal}:
+      Bool.and(mal, mem(mo, trusted))
+
+# some trusted moderator marked it malicious
+def flagged(marks: List<&2, Mark>, +trusted: List<&2, Nat>) -> Bool:
+  match marks:
+    case Nil{}:
+      False{}
+    case m <> rest:
+      Bool.or(mark_hits(m, trusted), flagged(rest, trusted))

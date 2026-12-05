@@ -58,3 +58,27 @@ export function keyActive(ops: KeyOp[], id: number): boolean {
   const xs = ops.map((o) => (o.op === "add" ? { $: "Add", id: o.id } : { $: "Revoke", id: o.id }));
   return C.key_active(list(xs), id) as boolean;
 }
+
+// lcurl
+// -----
+
+export const LREASONS: Record<number, string> = {
+  1: "a witness saw different bytes than you: someone is serving different scripts to different people",
+  2: "too few log nodes witnessed this URL",
+  3: "the witnesses are not provably logged",
+  4: "flagged as malicious by a moderator you trust",
+};
+
+export type LVerdict = { run: true } | { run: false; code: number; reason: string };
+
+// own and ws are ids of content hashes: equal ids, equal hashes
+export function lcurlDecide(own: number, ws: number[], quorum: number, logged: boolean, flagged: boolean): LVerdict {
+  const v = C.lcurl_decide(own, list(ws), quorum, logged, flagged) as BendVal;
+  if (v.$ === "LRun") return { run: true };
+  const code = Number(v.code);
+  return { run: false, code, reason: LREASONS[code] ?? `refused (${code})` };
+}
+
+export function flagged(marks: { moderator: number; malicious: boolean }[], trusted: number[]): boolean {
+  return C.flagged(list(marks.map((m) => ({ $: "Mark", moderator: m.moderator, malicious: m.malicious }))), list(trusted)) as boolean;
+}

@@ -95,3 +95,44 @@ law leaf_not_node:
   for +l: Spec.H
   for +r: Spec.H
   {Spec.HLeaf{x} != Spec.HNode{l, r} : Spec.H}
+
+# lcurl: witnessed fetch (runs)
+# -----------------------------
+
+# LAW: lcurl runs exactly when every witness saw our bytes, there are at
+# least q of them, their records are provably logged, and no trusted
+# moderator flagged the bytes
+law lcurl_exec_witnessed:
+  for +own: Nat
+  for +ws: List<&2, Nat>
+  for +q: Nat
+  for logged: Bool
+  for flagged: Bool
+  {Spec.is_lrun(Core.lcurl_decide(own, ws, q, logged, flagged))
+    == Bool.and(Core.agree(own, ws), Bool.and(Core.version_ok(q, List.length(&2, Nat, ws)),
+       Bool.and(logged, Bool.not(flagged)))) : Bool}
+
+# LAW: agreement means every witness's hash is ours, not merely "most"
+law agree_means_same:
+  for +own: Nat
+  for +ws: List<&2, Nat>
+  for +ok: {Core.agree(own, ws) == True{} : Bool}
+  Spec.AllEq(ws, own)
+
+# LAW: a flag always blocks, whatever else holds
+law flag_blocks:
+  for +own: Nat
+  for +ws: List<&2, Nat>
+  for +q: Nat
+  for logged: Bool
+  {Spec.is_lrun(Core.lcurl_decide(own, ws, q, logged, True{})) == False{} : Bool}
+
+# LAW: a trusted moderator's malicious mark is never drowned out by any
+# number of other marks, before or after it
+law trusted_flag_blocks:
+  for +before: List<&2, Core.Mark>
+  for +m: Nat
+  for +after: List<&2, Core.Mark>
+  for +trusted: List<&2, Nat>
+  for inm: {Core.mem(m, trusted) == True{} : Bool}
+  {Core.flagged(List.append(&2, Core.Mark, before, Core.Mark{m, True{}} <> after), trusted) == True{} : Bool}

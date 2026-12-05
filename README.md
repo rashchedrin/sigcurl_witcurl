@@ -15,6 +15,7 @@ signed statement that `name@version` is the blob with this sha256.
 
 ```bash
 ./run.sh help                 # the CLI (needs Node 24+, bubblewrap)
+./run.sh lcurl help           # lcurl, the witnessed curl | sh (or put bin/ on PATH)
 ./run.sh test                 # the test suite
 ./run.sh laws                 # check the laws in Bend2, then with its Lean-proven kernel
 ./run.sh build-core           # compile laws/core.bend to laws/core.mjs
@@ -98,6 +99,10 @@ copy of it. `laws/LAWS.bend` states the laws and `laws/PROOF.bend` proves them.
 | `prefix_trans`: verified log views chain, so keeping only the latest is enough | model | proven |
 | `inclusion_sound`: if an audit path climbs from `h` to the root, `h` is in the tree | model (symbolic hashes) | proven |
 | `leaf_not_node`: leaf and node hashes never collide | model | proven |
+| `lcurl_exec_witnessed`: lcurl runs exactly when every witness saw your bytes, there are at least `quorum` of them, they are provably logged, and no trusted moderator flagged the bytes | about running code | proven |
+| `agree_means_same`: "agree" means every witness hash equals yours, not just most of them | about running code | proven |
+| `flag_blocks`: a trusted flag always blocks | about running code | proven |
+| `trusted_flag_blocks`: no number of other marks, before or after it, outweighs a trusted moderator's malicious mark | about running code | proven |
 
 As of the first commit, Bend2's checker prints **ALL PROOFS CHECK** for
 `laws/PROOF.bend`. The second check, `--verdict`, runs BendTT, the kernel with
@@ -124,6 +129,70 @@ backed by tests.
 Bend2's own caveats also apply. Its compiler is young and largely
 AI-written, and only `--verdict`'s kernel has a Lean proof. The
 `.bend`→kernel translation and the JS backend are not proven.
+
+## lcurl: for sites that only offer curl | sh
+
+`lcurl https://example.com/install | sh` stands in for `curl ... | sh` when the
+site gives you nothing better. The name means *logging curl*. It is kept
+separate from dcurl on purpose, because its guarantees are weaker.
+
+1. lcurl downloads the script.
+2. It asks every log node to download it too. Each node fetches a given URL
+   at most once per minute, however many clients ask.
+3. Each node signs a *witness* record ("at time T, this URL served bytes with
+   sha256 H"), stores the bytes as evidence, and appends the record to its
+   log. Every witness is then cross-logged on every node.
+4. lcurl mirrors the logs. It checks that each witness is in them, using
+   consistency and inclusion proofs, and gossips the tree heads (STHs).
+5. It looks up moderator marks on those bytes.
+6. The Bend core decides. lcurl prints or runs the script only if:
+   - **every** witness saw exactly your bytes;
+   - at least `quorum` nodes witnessed it;
+   - those witnesses are provably logged;
+   - no moderator you trust marked the bytes malicious.
+
+**What this buys you.** A site, CDN or MITM can no longer quietly serve a
+backdoor to just you: one differing witness blocks the run, and your copy is
+kept in `$DCURL_HOME/evidence/`. If it serves the backdoor to *everyone*,
+even briefly, the network holds signed, timestamped records from many
+independent witnesses, plus the bytes themselves: a public record of the
+attack.
+
+**What it does not buy you.**
+- lcurl cannot tell who wrote the script. A malicious author, or a
+  compromised site that serves the same bad script to everybody, passes;
+  only moderators can catch that.
+- Sites that change the script on every request (timestamps, per-user
+  tokens) always mismatch, so lcurl refuses them.
+- A node that lies about what it saw can block runs (a DoS), but its lie is
+  signed and logged.
+- Prefer dcurl when the publisher offers it.
+
+**Moderators.** Anyone can be a moderator: a key that logs `verdict` marks
+(`lcurl mark <sha256> malicious|clean`). Marks are permanent log entries, so a
+moderator's whole track record is public.
+- You choose whose marks count with `lcurl mod trust <key>`.
+- Reputation comes from `rating` events (`lcurl rate <key> -1|0|1`). A
+  moderator's reputation is the sum of the latest ratings given to it by
+  moderators you already trust, and self-ratings don't count. With
+  `--min-reputation N`, moderators at or above N count too.
+- A trusted moderator's malicious mark always blocks, by law: later "clean"
+  marks cannot undo it. If you disagree with a moderator, stop trusting it.
+
+**Not a DDoS cannon.**
+- A node only fetches a URL that the same host tells users to pipe into a
+  shell. The check reads the site's front page, or a page on the same host
+  that you pass with `--page`, and looks for the URL next to `curl ... | sh`
+  or `| bash`.
+- Each URL is fetched once per minute per node, and each host at most 30
+  times an hour per node.
+- Scripts are capped at 5 MB, with 15 s timeouts.
+- Nodes never fetch private, loopback or link-local addresses. The check
+  runs on every DNS answer at connect time and on every redirect, so DNS
+  rebinding can't get around it. (`--allow-private-targets 1` turns this off,
+  for tests only.)
+- A site that offers curl | sh does get one fetch per node per minute while
+  people use lcurl on it. That's the price of the advice.
 
 ## Threat model
 
@@ -175,5 +244,7 @@ laws/core.mjs     core.bend compiled (generated)
 src/merkle.ts     RFC 9162 trees and proofs       src/events.ts    events, keys, STHs
 src/node.ts       log node + gossip               src/client.ts    verifying client
 src/publisher.ts  publisher side                  src/sandbox.ts   bubblewrap
-src/cli.ts        the CLI                         INSTALL.md       how Bend2 was installed
+src/cli.ts        the dcurl CLI                   INSTALL.md       how Bend2 was installed
+src/lcurl.ts      lcurl client, moderators        src/witness.ts   guarded fetching for witnesses
+src/lcurl_cli.ts  the lcurl CLI                   bin/dcurl, bin/lcurl  wrappers to put on PATH
 ```

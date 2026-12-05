@@ -424,3 +424,81 @@ def Laws.inclusion_sound(path, h, root, e):
 
 def Laws.leaf_not_node(x, l, r):
   e => leaf_not_node(x, l, r, e)
+
+# lcurl
+# -----
+
+def and_l(a: Bool, -b: Bool, e: {Bool.and(a, b) == True{} : Bool}) -> {a == True{} : Bool}:
+  match a:
+    case False{}:
+      Empty.absurd({False{} == True{} : Bool}, ft(e))
+    case True{}:
+      {==}
+
+def and_r(a: Bool, -b: Bool, e: {Bool.and(a, b) == True{} : Bool}) -> {b == True{} : Bool}:
+  match a:
+    case False{}:
+      Empty.absurd({b == True{} : Bool}, ft(e))
+    case True{}:
+      e
+
+def lgo_law(agreed: Bool, enough: Bool, logged: Bool, flagged: Bool)
+  -> {Spec.is_lrun(Core.lcurl_go(agreed, enough, logged, flagged))
+      == Bool.and(agreed, Bool.and(enough, Bool.and(logged, Bool.not(flagged)))) : Bool}:
+  match agreed:
+    case False{}:
+      {==}
+    case True{}:
+      match enough:
+        case False{}:
+          {==}
+        case True{}:
+          match logged:
+            case False{}:
+              {==}
+            case True{}:
+              match flagged:
+                case False{}:
+                  {==}
+                case True{}:
+                  {==}
+
+def lgo_flag(agreed: Bool, enough: Bool, logged: Bool)
+  -> {Spec.is_lrun(Core.lcurl_go(agreed, enough, logged, True{})) == False{} : Bool}:
+  match agreed:
+    case False{}:
+      {==}
+    case True{}:
+      match enough:
+        case False{}:
+          {==}
+        case True{}:
+          match logged:
+            case False{}:
+              {==}
+            case True{}:
+              {==}
+
+def Laws.lcurl_exec_witnessed(own, ws, q, logged, flagged):
+  lgo_law(Core.agree(own, ws), Core.version_ok(q, List.length(&2, Nat, ws)), logged, flagged)
+
+def Laws.agree_means_same(own, ws, ok):
+  match ws:
+    case Nil{}:
+      Unit{}
+    case h <> t:
+      (eq_sound(h, own, and_l(Core.nat_eq(h, own), Core.agree(own, t), ok)),
+       Laws.agree_means_same(own, t, and_r(Core.nat_eq(h, own), Core.agree(own, t), ok)))
+
+def Laws.flag_blocks(own, ws, q, logged):
+  lgo_flag(Core.agree(own, ws), Core.version_ok(q, List.length(&2, Nat, ws)), logged)
+
+def Laws.trusted_flag_blocks(before, m, after, trusted, inm):
+  match before:
+    case Nil{}:
+      %Equal.sym(Bool, Core.mem(m, trusted), True{}, inm) : {Bool.or(_, Core.flagged(after, trusted)) == True{} : Bool}
+      {==}
+    case h <> t:
+      %Equal.sym(Bool, Core.flagged(List.append(&2, Core.Mark, t, Core.Mark{m, True{}} <> after), trusted), True{},
+        Laws.trusted_flag_blocks(t, m, after, trusted, inm)) : {Bool.or(Core.mark_hits(h, trusted), _) == True{} : Bool}
+      or_true(Core.mark_hits(h, trusted))

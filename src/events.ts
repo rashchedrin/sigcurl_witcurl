@@ -31,7 +31,36 @@ export type KeyBody = {
   time: number;
 };
 
-export type Body = PublishBody | KeyBody;
+// lcurl: a log node's signed testimony "at time, url served these bytes"
+export type WitnessBody = {
+  kind: "witness";
+  url: string;
+  content: string; // sha256 of what the node received
+  size: number;
+  signer: string; // the witnessing node's log key
+  time: number;
+};
+
+// a moderator's judgement of some bytes; anyone may be a moderator
+export type VerdictBody = {
+  kind: "verdict";
+  content: string;
+  malicious: boolean;
+  note: string;
+  signer: string; // the moderator's key
+  time: number;
+};
+
+// one key's rating of a moderator, from -1 to 1; reputation is built from these
+export type RatingBody = {
+  kind: "rating";
+  moderator: string;
+  score: number;
+  signer: string;
+  time: number;
+};
+
+export type Body = PublishBody | KeyBody | WitnessBody | VerdictBody | RatingBody;
 export type Envelope = { body: Body; sig: string };
 
 // "service/file": an optional namespace, then a name
@@ -75,6 +104,23 @@ export function shapeError(e: unknown): string | null {
     if (!["genesis", "add", "revoke", "rotate"].includes(b.op)) return "bad op";
     if (!nat(b.seq) || !isHex(b.key, 32) || !isHex(b.signer, 32) || !isHex(b.publisher, 32)) return "bad key event";
     if (!hashOrNull(b.prev) || !nat(b.time)) return "bad key event";
+    return null;
+  }
+  if (b.kind === "witness") {
+    if (keys !== "content,kind,signer,size,time,url") return "bad witness fields";
+    if (typeof b.url !== "string" || b.url.length > 2048 || !/^https?:\/\//.test(b.url)) return "bad url";
+    if (!isHex(b.content, 32) || !nat(b.size) || !isHex(b.signer, 32) || !nat(b.time)) return "bad witness";
+    return null;
+  }
+  if (b.kind === "verdict") {
+    if (keys !== "content,kind,malicious,note,signer,time") return "bad verdict fields";
+    if (!isHex(b.content, 32) || typeof b.malicious !== "boolean" || typeof b.note !== "string" || b.note.length > 1000) return "bad verdict";
+    if (!isHex(b.signer, 32) || !nat(b.time)) return "bad verdict";
+    return null;
+  }
+  if (b.kind === "rating") {
+    if (keys !== "kind,moderator,score,signer,time") return "bad rating fields";
+    if (!isHex(b.moderator, 32) || ![-1, 0, 1].includes(b.score) || !isHex(b.signer, 32) || !nat(b.time)) return "bad rating";
     return null;
   }
   return "unknown kind";

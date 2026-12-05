@@ -9,7 +9,8 @@ import * as path from "node:path";
 
 import { generateKey, isHex, keyId, sha256hex, type KeyPair } from "./crypto.ts";
 import * as Core from "./core.ts";
-import { entryBytes, entryHash, replayKeys, shapeError, signSTH, sigOk, sthOk, type Envelope, type KeyBody, type PublishBody, type STH } from "./events.ts";
+import { entryBytes, entryHash, replayKeys, seal, shapeError, signSTH, sigOk, sthOk, type Envelope, type KeyBody, type PublishBody, type STH, type WitnessBody } from "./events.ts";
+import { WitnessDesk } from "./witness.ts";
 import * as M from "./merkle.ts";
 
 export const MAX_BLOB = 64 * 1024 * 1024;
@@ -26,13 +27,18 @@ export class LogNode {
   leaves: Buffer[] = [];
   names = new Map<string, number[]>();
   publishers = new Map<string, number[]>();
+  witnessed = new Map<string, number[]>(); // url -> witness entries
+  judged = new Map<string, number[]>(); // content hash -> verdict entries
+  rated = new Map<string, number[]>(); // moderator -> rating entries
+  desk: WitnessDesk;
   peers: Peer[];
   seen = new Map<string, STH[]>(); // signed heads of every known log, ours included
   equivocations: Equivocation[] = [];
   head: STH | null = null;
   now: () => number = Date.now;
 
-  constructor(dir: string, peers: Peer[] = []) {
+  constructor(dir: string, peers: Peer[] = [], allowPrivate = false) {
+    this.desk = new WitnessDesk(allowPrivate);
     this.dir = dir;
     this.peers = peers;
     fs.mkdirSync(path.join(dir, "blobs"), { recursive: true });
@@ -51,8 +57,12 @@ export class LogNode {
     this.entries.push(e);
     this.leaves.push(M.leafHash(entryBytes(e)));
     const b = e.body;
-    const map = b.kind === "publish" ? this.names : this.publishers;
-    const k = b.kind === "publish" ? b.name : b.publisher;
+    const [map, k] =
+      b.kind === "publish" ? [this.names, b.name]
+      : b.kind === "key" ? [this.publishers, b.publisher]
+      : b.kind === "witness" ? [this.witnessed, b.url]
+      : b.kind === "verdict" ? [this.judged, b.content]
+      : [this.rated, b.moderator];
     if (!map.has(k)) map.set(k, []);
     map.get(k)!.push(i);
     this.head = null;
@@ -67,6 +77,17 @@ export class LogNode {
     if (shape) return shape;
     if (!sigOk(e)) return "bad signature";
     const b = e.body;
+    if (b.kind === "witness") {
+      // a witness from this node or a known peer: the network keeps every
+      // node's testimony, not just its own
+      if (b.signer !== this.key.pub && !this.peers.some((p) => p.key === b.signer)) return "witness from an unknown node";
+      if (this.entries.some((x) => x.sig === e.sig)) return "already logged";
+      return null;
+    }
+    if (b.kind === "verdict" || b.kind === "rating") {
+      if (this.entries.some((x) => x.sig === e.sig)) return "already logged";
+      return null;
+    }
     if (b.kind === "key") {
       const hist = (this.publishers.get(b.publisher) ?? []).map((i) => this.entries[i]);
       try {
@@ -109,6 +130,23 @@ export class LogNode {
   putBlob(hash: string, data: Buffer): void {
     if (sha256hex(data) !== hash) throw new Error("blob does not match its hash");
     fs.writeFileSync(this.blobPath(hash), data);
+  }
+
+  // lcurl: fetch url (at most once per window), keep the bytes as
+  // evidence, and log a signed witness of what came back
+  async witness(url: string, page?: string): Promise<{ witness: Envelope; index: number }> {
+    if (typeof url !== "string" || url.length > 2048) throw new Error("bad url");
+    const { body: data, at } = await this.desk.fetch(url, page);
+    const content = sha256hex(data);
+    if (!fs.existsSync(this.blobPath(content))) fs.writeFileSync(this.blobPath(content), data);
+    // one witness per (url, content, window): repeated asks get the logged one
+    for (const i of [...(this.witnessed.get(url) ?? [])].reverse()) {
+      const w = this.entries[i].body as WitnessBody;
+      if (w.signer === this.key.pub && w.content === content && w.time === at) return { witness: this.entries[i], index: i };
+    }
+    const body: WitnessBody = { kind: "witness", url, content, size: data.length, signer: this.key.pub, time: at };
+    const r = this.submit(seal(body, this.key.priv));
+    return { witness: this.entries[r.index], index: r.index };
   }
 
   // Tree heads
@@ -256,6 +294,16 @@ export class LogNode {
     }
     if (req.method === "POST" && p === "/v1/submit") {
       return send(res, 200, this.submit(JSON.parse((await body(req, 1 << 20)).toString())));
+    }
+    if (req.method === "POST" && p === "/v1/witness") {
+      const { url, page } = JSON.parse((await body(req, 1 << 14)).toString()) as { url: string; page?: string };
+      return send(res, 200, await this.witness(url, page));
+    }
+    if (req.method === "GET" && p === "/v1/witnessed") {
+      return send(res, 200, { indices: this.witnessed.get(u.searchParams.get("url") ?? "") ?? [] });
+    }
+    if (req.method === "GET" && p.startsWith("/v1/judged/")) {
+      return send(res, 200, { indices: this.judged.get(p.slice(11)) ?? [] });
     }
     if (req.method === "POST" && p === "/v1/gossip") {
       const found = await this.ingest(JSON.parse((await body(req, 1 << 16)).toString()));

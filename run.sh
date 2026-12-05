@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # dcurl in one command.
 #   ./run.sh <dcurl args>     the CLI (./run.sh help)
+#   ./run.sh lcurl <args>     lcurl, the witnessed curl | sh (./run.sh lcurl help)
 #   ./run.sh test             the test suite
 #   ./run.sh laws             check every law, with Bend's proven kernel too
 #   ./run.sh build-core       compile laws/core.bend to laws/core.mjs
@@ -43,6 +44,10 @@ case "${1:-}" in
     bend laws/core.bend -o laws/core.mjs
     echo "wrote laws/core.mjs"
     exit 0
+    ;;
+  lcurl)
+    shift
+    exec node "$DIR/src/lcurl_cli.ts" "$@"
     ;;
   *)
     exec node "$DIR/src/cli.ts" "$@"

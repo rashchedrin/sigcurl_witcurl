@@ -342,13 +342,87 @@ function $key_active(_ops_0, _k_0) {
   return $key_state_active($$key_apply(_ops_0, {$: "KS", "active": {$: "Nil"}, "revoked": {$: "Nil"}}), _k_0);
 }
 
+function $agree(_own_0, _ws_0) {
+  if (_ws_0.$ === "Nil") {
+    return true;
+  } else {
+    const _h_0 = _ws_0["head"];
+    const _t_0 = _ws_0["tail"];
+    return $Bool_and($$nat_eq(_h_0, _own_0), $$agree(_own_0, _t_0));
+  }
+}
+
+function $lcurl_go(_agreed_0, _enough_0, _logged_0, _flagged_0) {
+  if (!_agreed_0) {
+    return {$: "LRefuse", "code": 1};
+  } else {
+    if (!_enough_0) {
+      return {$: "LRefuse", "code": 2};
+    } else {
+      if (!_logged_0) {
+        return {$: "LRefuse", "code": 3};
+      } else {
+        if (_flagged_0) {
+          return {$: "LRefuse", "code": 4};
+        } else {
+          return {$: "LRun"};
+        }
+      }
+    }
+  }
+}
+
+function $lcurl_decide(_own_0, _ws_0, _q_0, _logged_0, _flagged_0) {
+  return $lcurl_go($$agree(_own_0, _ws_0), $$version_ok(_q_0, $$List_length(_ws_0)), _logged_0, _flagged_0);
+}
+
+function $mark_hits(_m_0, _trusted_0) {
+  const _mo_0 = _m_0["moderator"];
+  const _mal_0 = _m_0["malicious"];
+  return $Bool_and(_mal_0, $$mem(_mo_0, _trusted_0));
+}
+
+function $flagged(_marks_0, _trusted_0) {
+  if (_marks_0.$ === "Nil") {
+    return false;
+  } else {
+    const _m_0 = _marks_0["head"];
+    const _rest_0 = _marks_0["tail"];
+    const _x_0 = $$mark_hits(_m_0, _trusted_0);
+    const _x_1 = $$flagged(_rest_0, _trusted_0);
+    return (_x_0 || _x_1);
+  }
+}
+
+function $Bool_and(_a_0, _b_0) {
+  if (!_a_0) {
+    return false;
+  } else {
+    return _b_0;
+  }
+}
+
+function $List_length(_xs_0) {
+  if (_xs_0.$ === "Nil") {
+    return 0;
+  } else {
+    const _t_0 = _xs_0["tail"];
+    return nat_chk($$List_length(_t_0) + 1);
+  }
+}
+
 const $$gate = $gate;
 const $$pin_next = $pin_next;
 const $$nat_eq = $nat_eq;
 const $$mem = $mem;
 const $$remove = $remove;
 const $$key_step = $key_step;
-const $$key_apply = $key_apply;export default {
+const $$key_apply = $key_apply;
+const $$agree = $agree;
+const $$List_length = $List_length;
+const $$version_ok = $version_ok;
+const $$mark_hits = $mark_hits;
+const $$flagged = $flagged;export default {
   "gate": run_lib((a0,a1,a2) => run_loop($gate(a0,nat_in(a1),a2)), 3),
   "decide": run_lib((a0,a1,a2,a3,a4,a5,a6,a7,a8) => run_loop($decide(a0,a1,a2,a3,a4,a5,a6,a7,a8)), 9),
   "version_ok": run_lib((a0,a1) => run_loop($version_ok(nat_in(a0),nat_in(a1))), 2),
@@ -363,4 +437,9 @@ const $$key_apply = $key_apply;export default {
   "key_apply": run_lib((a0,a1) => run_loop($key_apply(a0,a1)), 2),
   "key_state_active": run_lib((a0,a1) => run_loop($key_state_active(a0,nat_in(a1))), 2),
   "key_active": run_lib((a0,a1) => run_loop($key_active(a0,nat_in(a1))), 2),
+  "agree": run_lib((a0,a1) => run_loop($agree(nat_in(a0),a1)), 2),
+  "lcurl_go": run_lib((a0,a1,a2,a3) => run_loop($lcurl_go(a0,a1,a2,a3)), 4),
+  "lcurl_decide": run_lib((a0,a1,a2,a3,a4) => run_loop($lcurl_decide(nat_in(a0),a1,nat_in(a2),a3,a4)), 5),
+  "mark_hits": run_lib((a0,a1) => run_loop($mark_hits(a0,a1)), 2),
+  "flagged": run_lib((a0,a1) => run_loop($flagged(a0,a1)), 2),
 };

@@ -37,3 +37,27 @@ test("key_active matches a model, and revocation is forever", () => {
     for (let k = 0; k < 5; k++) assert.equal(Core.keyActive(ops, k), active.has(k), JSON.stringify(ops));
   }
 });
+
+test("lcurl_decide runs exactly when all witnesses agree, enough of them, logged, unflagged", () => {
+  let seed = 11;
+  const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n);
+  for (let t = 0; t < 3000; t++) {
+    const ws = Array.from({ length: rnd(6) }, () => (rnd(5) === 0 ? 1 + rnd(2) : 0));
+    const q = rnd(5);
+    const logged = rnd(2) === 1;
+    const flag = rnd(2) === 1;
+    const expect = ws.every((w) => w === 0) && ws.length >= q && logged && !flag;
+    assert.equal(Core.lcurlDecide(0, ws, q, logged, flag).run, expect, JSON.stringify({ ws, q, logged, flag }));
+  }
+});
+
+test("flagged: any malicious mark by a trusted moderator, nothing else", () => {
+  let seed = 3;
+  const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n);
+  for (let t = 0; t < 2000; t++) {
+    const marks = Array.from({ length: rnd(6) }, () => ({ moderator: rnd(5), malicious: rnd(2) === 1 }));
+    const trusted = Array.from({ length: rnd(4) }, () => rnd(5));
+    const expect = marks.some((m) => m.malicious && trusted.includes(m.moderator));
+    assert.equal(Core.flagged(marks, trusted), expect);
+  }
+});

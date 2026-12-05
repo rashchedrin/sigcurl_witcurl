@@ -77,3 +77,21 @@ def Occurs(+h: H, t: H) -> Type:
       {h == HLeaf{x} : H}
     case HNode{+l, +r}:
       Or({h == HNode{l, r} : H}, Or(Occurs(h, l), Occurs(h, r)))
+
+# lcurl
+# -----
+
+def is_lrun(v: Core.LVerdict) -> Bool:
+  match v:
+    case Core.LRun{}:
+      True{}
+    case Core.LRefuse{c}:
+      False{}
+
+# AllEq(ws, x): every element of ws is x
+def AllEq(ws: List<&2, Nat>, +x: Nat) -> Type:
+  match ws:
+    case Nil{}:
+      Unit
+    case h <> t:
+      ({h == x : Nat} & AllEq(t, x))

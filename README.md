@@ -138,7 +138,7 @@ recompiles `core.bend` and fails if the result differs from the committed
 - SHA-256 and Ed25519 (node:crypto / OpenSSL);
 - canonical JSON;
 - HTTP, mirroring, gossip and the quorum tally;
-- the bridge that turns evidence into the nine booleans the core reads;
+- the bridge that turns evidence into the eleven booleans the core reads;
 - the sandbox.
 
 The laws guarantee that **if** the booleans are right, the verdict is right.
@@ -161,7 +161,7 @@ separate from dcurl on purpose, because its guarantees are weaker.
 2. It asks every log node to download it too. Each node fetches a given URL
    at most once per minute, however many clients ask.
 3. Each node signs a *witness* record ("at time T, this URL served bytes with
-   sha256 H"), stores the bytes as evidence, and appends the record to its
+   sha256 H") and appends the record to its
    log. Every witness is then cross-logged on every node.
 4. lcurl mirrors the logs. It checks that each witness is in them, using
    consistency and inclusion proofs, and gossips the tree heads (STHs).
@@ -176,7 +176,7 @@ separate from dcurl on purpose, because its guarantees are weaker.
 backdoor to just you: one differing witness blocks the run, and your copy is
 kept in `$DCURL_HOME/evidence/`. If it serves the backdoor to *everyone*,
 even briefly, the network holds signed, timestamped records from many
-independent witnesses, plus the bytes themselves: a public record of the
+independent witnesses of exactly which bytes (by hash): a public record of the
 attack.
 
 **What it does not buy you.**
@@ -244,7 +244,8 @@ free-for-all. The limits are defaults; `dcurl node` takes flags for them.
 
 | Abuse | Mitigation |
 |---|---|
-| Using the nodes as free file hosting (illegal content, warez) | A blob is served only after a logged publish or witness names it, and only as a download (`attachment`, `nosniff`, CSP `sandbox`), never as a web page. Uploads nobody publishes are deleted after 1 hour. lcurl evidence is deleted after 90 days unless a moderator marked it. |
+| Using the nodes as free file hosting (illegal content, warez) | A blob is served only after a logged *publish* names it (a publisher identity with proof of work and a quota), and only as a download (`attachment`, `nosniff`, CSP `sandbox`), never as a web page. Uploads nobody publishes are deleted after 1 hour. |
+| A site that offers `curl … \| sh` for illegal content (lcurl) | lcurl nodes store only the hash and the signed witness, never the bytes, and serve nothing; users get the script from the site itself, as with plain curl. An operator may keep evidence with `--keep-evidence 1` (never served, deleted after 90 days unless a moderator marked it). Hashes on the operator's `--denylist` file or taken down are not witnessed at all, so lcurl gets no quorum and refuses to run them. |
 | Hiding data in log entries | Entries are capped at 8 KB, free-text fields at 500 to 1000 characters, and envelopes reject unknown fields. |
 | Illegal content that did get published | `dcurl takedown <sha256>`: the operator deletes the bytes from its mirror and logs a signed takedown entry. The node then refuses to store, serve or re-publish those bytes, including after a restart. The hash and the history stay, so removal is public, not silent. Each operator decides for its own mirror. |
 | Filling a node's disk | 16 MB per blob, 512 MB per publisher, 10 GB per node. |

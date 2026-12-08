@@ -8,9 +8,14 @@
 //    per minute (the windows are the Bend core's, see src/limits.ts);
 //  - entries are small (8 KB), blobs capped (16 MB) and only stored for a
 //    publisher with quota left, the whole store capped by a disk quota;
-//  - a blob is served only once a logged event names it, as a download,
+//  - a blob is served only once a logged publish names it, as a download,
 //    never as a web page; an upload nobody publishes is deleted after an
-//    hour, lcurl evidence after 90 days unless a moderator marked it;
+//    hour;
+//  - lcurl witnesses keep only the hash and the signed record, never the
+//    bytes (unless the operator opts in to keeping evidence, and even then
+//    the bytes are never served): users get scripts from the site itself;
+//  - a denylist of hashes (takedowns plus an operator's list) is neither
+//    stored, served, published nor witnessed;
 //  - free-to-make entries (new publishers, verdicts, ratings) carry proof
 //    of work;
 //  - the operator can take bytes down: the takedown is itself a logged,
@@ -38,7 +43,9 @@ export type NodeOpts = {
   diskQuota: number; // all blobs together
   publisherQuota: number; // all of one publisher's releases together
   orphanTtlMs: number; // an uploaded blob nobody published
-  evidenceTtlMs: number; // lcurl's copy of a witnessed script
+  evidenceTtlMs: number; // lcurl's copy of a witnessed script, when kept
+  keepEvidence: boolean; // keep (never serve) the bytes lcurl witnesses
+  denylist: Set<string>; // sha256 hashes this operator refuses outright
   limitScale: number; // multiplies every per-client budget (tests raise it)
 };
 
@@ -50,6 +57,8 @@ export const DEFAULTS: NodeOpts = {
   publisherQuota: 512 * 1024 ** 2,
   orphanTtlMs: 3600_000,
   evidenceTtlMs: 90 * 24 * 3600_000,
+  keepEvidence: false,
+  denylist: new Set(),
   limitScale: 1,
 };
 
@@ -207,7 +216,7 @@ export class LogNode {
     const lastIdx = this.names.get(b.name)?.at(-1);
     const prev = lastIdx === undefined ? null : entryHash(this.entries[lastIdx]);
     if (b.prev !== prev) return "prev does not name this name's last event";
-    if (this.taken.has(b.content)) return "these bytes were taken down by this log's operator";
+    if (this.denied(b.content)) return "these bytes were taken down by this log's operator";
     if ((this.used.get(b.publisher) ?? 0) + b.size > this.opts.publisherQuota) return "publisher storage quota exceeded";
     const blob = this.blobPath(b.content);
     if (!fs.existsSync(blob) || fs.statSync(blob).size !== b.size) return "upload the blob first";
@@ -235,7 +244,7 @@ export class LogNode {
   }
 
   private store(hash: string, data: Buffer): void {
-    if (this.taken.has(hash)) throw new Error("these bytes were taken down by this log's operator");
+    if (this.denied(hash)) throw new Error("these bytes were taken down by this log's operator");
     if (data.length > this.opts.maxBlob) throw new Error("blob too large");
     if (fs.existsSync(this.blobPath(hash))) return;
     if (this.bytes + data.length > this.opts.diskQuota) throw new Error("this log's storage is full");
@@ -249,9 +258,14 @@ export class LogNode {
     if (!this.published.has(hash) && !this.evidence.has(hash)) this.uploads.set(hash, this.now());
   }
 
-  // a blob may be served once a logged event names it, unless taken down
+  // refused outright: taken down here, or on the operator's denylist
+  denied(hash: string): boolean {
+    return this.taken.has(hash) || this.opts.denylist.has(hash);
+  }
+
+  // a blob may be served once a logged publish names it, unless denied
   servable(hash: string): boolean {
-    return (this.published.has(hash) || this.evidence.has(hash)) && !this.taken.has(hash);
+    return this.published.has(hash) && !this.denied(hash);
   }
 
   // deletes uploads nobody published, and old lcurl evidence nobody marked
@@ -281,7 +295,9 @@ export class LogNode {
     if (page !== undefined && (typeof page !== "string" || page.length > 2048)) throw new Error("bad page");
     const { body: data, at } = await this.desk.fetch(url, page);
     const content = sha256hex(data);
-    if (!this.taken.has(content)) this.store(content, data);
+    // denied bytes are not witnessed, so lcurl cannot gather a quorum for them
+    if (this.denied(content)) throw new Error("this content is on this log's denylist; not witnessed");
+    if (this.opts.keepEvidence) this.store(content, data);
     // one witness per (url, content, window): repeated asks get the logged one
     for (const i of [...(this.witnessed.get(url) ?? [])].reverse()) {
       const w = this.entries[i].body as WitnessBody;
@@ -452,7 +468,7 @@ export class LogNode {
     if (req.method === "GET" && p.startsWith("/v1/blob/")) {
       const h = p.slice(9);
       const f = this.blobPath(h);
-      if (!this.servable(h) || !fs.existsSync(f)) return send(res, 404, { error: this.taken.has(h) ? "taken down by this log's operator" : "no such blob" });
+      if (!this.servable(h) || !fs.existsSync(f)) return send(res, 404, { error: this.denied(h) ? "taken down by this log's operator" : "no such blob" });
       const data = fs.readFileSync(f);
       this.limit(req, "blob-mb", BLOB_MB, Math.max(1, Math.ceil(data.length / (1 << 20))));
       // bytes to verify and run, never a page to render

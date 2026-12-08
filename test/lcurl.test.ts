@@ -103,7 +103,9 @@ test("the same bytes for everyone, witnessed and logged everywhere: runs", async
   // every node logged every node's witness, and kept the bytes
   for (const n of nodes) {
     assert.equal(n.witnessed.get(`${site}/s/plain.sh`)?.length, 3);
-    assert.ok(fs.existsSync(path.join(n.dir, "blobs", sha256hex(GOOD))));
+    // only the hash and the signed witness: the bytes are neither kept nor served
+    assert.ok(!fs.existsSync(path.join(n.dir, "blobs", sha256hex(GOOD))));
+    assert.ok(!n.servable(sha256hex(GOOD)));
   }
 });
 
@@ -218,4 +220,18 @@ test("recursive: a nested curl | sh inside a witnessed script goes through lcurl
   INNER = "#!/bin/sh\necho inner v2\n"; // served to the nested client only
   const r2 = await run();
   assert.doesNotMatch(r2.stdout, /inner/);
+});
+
+test("denylisted content is not witnessed, so lcurl refuses it", async () => {
+  const h = home();
+  const url = `${site}/s/plain.sh`;
+  for (const n of nodes) n.opts.denylist.add(sha256hex(GOOD));
+  try {
+    const r = await lcurl(h, url);
+    assert.equal(r.verdict.run, false);
+    assert.equal(r.witnesses.length, 0);
+    assert.match(r.notes.join("\n"), /denylist/);
+  } finally {
+    for (const n of nodes) n.opts.denylist.delete(sha256hex(GOOD));
+  }
 });

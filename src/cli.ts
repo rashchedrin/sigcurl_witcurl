@@ -56,6 +56,7 @@ Log node:
   dcurl node --dir <dir> --port <p> [--host 127.0.0.1] [--peer <url>=<pubkey>]... [--gossip-ms 10000]
              [--allow-private-targets 1]   (lcurl may witness private addresses: tests only)
              [--pow-bits 20] [--max-blob-mb 16] [--disk-quota-gb 10] [--publisher-quota-mb 512]
+             [--denylist <file of sha256>] [--keep-evidence 1]
   dcurl takedown <sha256> --node-dir <dir> --node <url> --reason <text>
                                          operator: drop bytes from your mirror, in public
 
@@ -282,6 +283,10 @@ export async function main(argv: string[]): Promise<number> {
         maxBlob: num("max-blob-mb", 1 << 20),
         diskQuota: num("disk-quota-gb", 1 << 30),
         publisherQuota: num("publisher-quota-mb", 1 << 20),
+        keepEvidence: flag(a, "keep-evidence") === "1" ? true : undefined,
+        // one sha256 per line; # comments allowed
+        denylist: flag(a, "denylist") === undefined ? undefined
+          : new Set(fs.readFileSync(flag(a, "denylist")!, "utf8").split("\n").map((l) => l.replace(/#.*/, "").trim()).filter((l) => isHex(l, 32))),
       }).filter(([, v]) => v !== undefined));
       const n = new LogNode(path.resolve(need(a, "dir")), peers, opts);
       const port = Number(need(a, "port"));

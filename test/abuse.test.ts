@@ -81,8 +81,8 @@ test("uploads nobody publishes are deleted after an hour; published ones stay", 
   assert.ok(fs.existsSync(x.blobPath(sha256hex(kept))));
 });
 
-test("lcurl evidence expires after its retention, unless a moderator marked it", () => {
-  const x = node();
+test("kept lcurl evidence is never served, and expires unless a moderator marked it", () => {
+  const x = node({ keepEvidence: true });
   let t = 5_000;
   x.now = () => t;
   const plain = Buffer.from("#!/bin/sh\necho a\n");
@@ -94,6 +94,7 @@ test("lcurl evidence expires after its retention, unless a moderator marked it",
   }
   const mod = generateKey();
   x.submit(solve(seal({ kind: "verdict", content: sha256hex(marked), malicious: true, note: "", signer: mod.pub, time: t }, mod.priv), 8));
+  assert.ok(!x.servable(sha256hex(plain)));
   t += 91 * 24 * 3600_000;
   assert.deepEqual(x.gc(), [sha256hex(plain)]);
   assert.ok(fs.existsSync(x.blobPath(sha256hex(marked))));

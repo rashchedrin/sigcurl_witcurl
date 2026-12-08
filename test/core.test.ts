@@ -38,7 +38,7 @@ test("key_active matches a model, and revocation is forever", () => {
   }
 });
 
-test("lcurl_decide runs exactly when all witnesses agree, enough of them, logged, unflagged", () => {
+test("witcurl_decide runs exactly when all witnesses agree, enough of them, logged, unflagged", () => {
   let seed = 11;
   const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n);
   for (let t = 0; t < 3000; t++) {
@@ -47,7 +47,7 @@ test("lcurl_decide runs exactly when all witnesses agree, enough of them, logged
     const logged = rnd(2) === 1;
     const flag = rnd(2) === 1;
     const expect = ws.every((w) => w === 0) && ws.length >= q && logged && !flag;
-    assert.equal(Core.lcurlDecide(0, ws, q, logged, flag).run, expect, JSON.stringify({ ws, q, logged, flag }));
+    assert.equal(Core.witcurlDecide(0, ws, q, logged, flag).run, expect, JSON.stringify({ ws, q, logged, flag }));
   }
 });
 

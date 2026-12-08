@@ -68,10 +68,10 @@ export function keyActive(ops: KeyOp[], id: number): boolean {
   return C.key_active(list(xs), id) as boolean;
 }
 
-// lcurl
+// witcurl
 // -----
 
-export const LREASONS: Record<number, string> = {
+export const WREASONS: Record<number, string> = {
   1: "a witness saw different bytes than you: someone is serving different scripts to different people",
   2: "too few log nodes witnessed this URL",
   3: "the witnesses are not provably logged",
@@ -81,11 +81,11 @@ export const LREASONS: Record<number, string> = {
 export type LVerdict = { run: true } | { run: false; code: number; reason: string };
 
 // own and ws are ids of content hashes: equal ids, equal hashes
-export function lcurlDecide(own: number, ws: number[], quorum: number, logged: boolean, flagged: boolean): LVerdict {
-  const v = C.lcurl_decide(own, list(ws), quorum, logged, flagged) as BendVal;
+export function witcurlDecide(own: number, ws: number[], quorum: number, logged: boolean, flagged: boolean): LVerdict {
+  const v = C.witcurl_decide(own, list(ws), quorum, logged, flagged) as BendVal;
   if (v.$ === "LRun") return { run: true };
   const code = Number(v.code);
-  return { run: false, code, reason: LREASONS[code] ?? `refused (${code})` };
+  return { run: false, code, reason: WREASONS[code] ?? `refused (${code})` };
 }
 
 export function flagged(marks: { moderator: number; malicious: boolean }[], trusted: number[]): boolean {

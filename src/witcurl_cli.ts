@@ -1,20 +1,20 @@
-// lcurl: curl | sh, witnessed. Usage: lcurl help.
+// witcurl: curl | sh, witnessed. Usage: witcurl help.
 
 import * as fs from "node:fs";
 
 import { isHex, keyId, type KeyPair } from "./crypto.ts";
 import { Home, syncLog } from "./client.ts";
-import { lcurl, mark, moderators, prove, rate, reputation, setModerators, type LcurlResult } from "./lcurl.ts";
+import { witcurl, mark, moderators, prove, rate, reputation, setModerators, type WitcurlResult } from "./witcurl.ts";
 import { lintGate, lintMode } from "./lint.ts";
 import { prepare, rewritePath } from "./rewrite.ts";
 import { runSandboxed } from "./sandbox.ts";
 
-const HELP = `lcurl: curl | sh, witnessed by the dcurl log network
+const HELP = `witcurl: curl | sh, witnessed by the dcurl log network
 
-  lcurl <url> | sh                     fetch; print it only once the network
+  witcurl <url> | sh                     fetch; print it only once the network
                                        witnessed the same bytes (else nothing)
-  lcurl run <url> [--net] [--rw d] [-- args]   the same, run in the sandbox
-  lcurl check <url>                    the report only
+  witcurl run <url> [--net] [--rw d] [-- args]   the same, run in the sandbox
+  witcurl check <url>                    the report only
       --page <url>       the page that tells you to curl | sh it (same host)
       --min-reputation <n>  also trust moderators your moderators rate >= n
       --lint off|warn|strict  ShellCheck first (default warn; strict refuses
@@ -23,20 +23,20 @@ const HELP = `lcurl: curl | sh, witnessed by the dcurl log network
       --no-keep          do not keep a copy in $DCURL_HOME/evidence/ (kept by
                          default: the network stores only hashes)
       --no-rewrite       keep nested curl | sh calls as they are (by default
-                         they are rewritten to lcurl, at every level)
-  lcurl prove <file>                   show the signed witnesses of these exact
+                         they are rewritten to witcurl, at every level)
+  witcurl prove <file>                   show the signed witnesses of these exact
                                        bytes: which URL served them, and when
-  lcurl rewrite <file-or-dir> [--write]  rewrite curl | sh, wget | bash,
+  witcurl rewrite <file-or-dir> [--write]  rewrite curl | sh, wget | bash,
                                        sh -c "$(curl ..)", bash <(curl ..) in
-                                       your scripts to lcurl (dry run by default)
+                                       your scripts to witcurl (dry run by default)
 
-  lcurl mod trust <pubkey> [label]     count this moderator's marks
-  lcurl mod untrust <pubkey>
-  lcurl mod list                       trusted moderators, with reputation
-  lcurl mark <sha256> malicious|clean --key <mod.json> [--note text]
-  lcurl rate <moderator-pubkey> <-1|0|1> --key <you.json>
+  witcurl mod trust <pubkey> [label]     count this moderator's marks
+  witcurl mod untrust <pubkey>
+  witcurl mod list                       trusted moderators, with reputation
+  witcurl mark <sha256> malicious|clean --key <mod.json> [--note text]
+  witcurl rate <moderator-pubkey> <-1|0|1> --key <you.json>
 
-lcurl uses dcurl's logs and quorum (dcurl log add, dcurl quorum). It proves
+witcurl uses dcurl's logs and quorum (dcurl log add, dcurl quorum). It proves
 that everyone was served the same bytes, and when; it cannot tell you who
 wrote them. Prefer dcurl wherever the publisher offers it.`;
 
@@ -69,19 +69,19 @@ function loadKey(f: string | undefined): KeyPair {
   return k;
 }
 
-function report(r: LcurlResult): void {
-  console.error(`lcurl: ${r.url}  sha256 ${r.own}`);
+function report(r: WitcurlResult): void {
+  console.error(`witcurl: ${r.url}  sha256 ${r.own}`);
   for (const w of r.witnesses) console.error(`  ${w.content === r.own ? "same" : "DIFF"} ${w.node}`);
   console.error(`  ${r.logged} witness(es) provably logged`);
   for (const m of r.marks) console.error(`  mark ${m.malicious ? "MALICIOUS" : "clean"} by ${keyId(m.moderator).slice(0, 16)}${m.trusted ? " (trusted)" : ""}${m.current ? "" : " (superseded)"}${m.note ? ": " + m.note : ""}`);
   for (const n of r.notes) console.error(`  note: ${n}`);
-  console.error(r.verdict.run ? "lcurl: WITNESSED (same bytes for everyone; authorship unknown)" : `lcurl: REFUSED: ${r.verdict.reason}`);
+  console.error(r.verdict.run ? "witcurl: WITNESSED (same bytes for everyone; authorship unknown)" : `witcurl: REFUSED: ${r.verdict.reason}`);
 }
 
-async function witnessed(home: Home, a: Args, url: string | undefined): Promise<LcurlResult> {
-  if (!url) throw new Error("lcurl <url>");
+async function witnessed(home: Home, a: Args, url: string | undefined): Promise<WitcurlResult> {
+  if (!url) throw new Error("witcurl <url>");
   const min = flag(a, "min-reputation");
-  const r = await lcurl(home, url, { page: flag(a, "page"), minReputation: min === undefined ? undefined : Number(min), keep: flag(a, "no-keep") !== "1" });
+  const r = await witcurl(home, url, { page: flag(a, "page"), minReputation: min === undefined ? undefined : Number(min), keep: flag(a, "no-keep") !== "1" });
   report(r);
   return r;
 }
@@ -109,7 +109,7 @@ export async function main(argv: string[]): Promise<number> {
     case "prove": {
       // these bytes: which logs signed that some URL served them, and when
       const f = a.pos[1];
-      if (!f) throw new Error("lcurl prove <file>");
+      if (!f) throw new Error("witcurl prove <file>");
       const r = await prove(home, fs.readFileSync(f));
       for (const n of r.notes) console.error(`  note: ${n}`);
       for (const p of r.proofs) console.log(`${new Date(p.time).toISOString()}  ${p.url}  witnessed by ${p.node}`);
@@ -117,15 +117,15 @@ export async function main(argv: string[]): Promise<number> {
       return r.proofs.length ? 0 : 1;
     }
     case "rewrite": {
-      // curl | sh in your own scripts, rewritten to lcurl
-      if (!a.pos[1]) throw new Error("lcurl rewrite <file-or-dir> [--write]");
+      // curl | sh in your own scripts, rewritten to witcurl
+      if (!a.pos[1]) throw new Error("witcurl rewrite <file-or-dir> [--write]");
       rewritePath(a.pos[1], flag(a, "write") === "1");
       return 0;
     }
     case "mod": {
       const m = moderators(home);
       if (a.pos[1] === "trust") {
-        if (!isHex(a.pos[2], 32)) throw new Error("lcurl mod trust <64-hex pubkey>");
+        if (!isHex(a.pos[2], 32)) throw new Error("witcurl mod trust <64-hex pubkey>");
         setModerators(home, { ...m, [a.pos[2]]: a.pos[3] ?? "" });
       } else if (a.pos[1] === "untrust") {
         delete m[a.pos[2]];
@@ -141,21 +141,21 @@ export async function main(argv: string[]): Promise<number> {
     }
     case "mark": {
       const [content, what] = [a.pos[1], a.pos[2]];
-      if (!isHex(content, 32) || (what !== "malicious" && what !== "clean")) throw new Error("lcurl mark <sha256> malicious|clean --key <mod.json>");
+      if (!isHex(content, 32) || (what !== "malicious" && what !== "clean")) throw new Error("witcurl mark <sha256> malicious|clean --key <mod.json>");
       const n = await mark(home, loadKey(flag(a, "key")), content, what === "malicious", flag(a, "note") ?? "");
-      console.error(`lcurl: logged by ${n} node(s)`);
+      console.error(`witcurl: logged by ${n} node(s)`);
       return n > 0 ? 0 : 1;
     }
     case "rate": {
       const score = Number(a.pos[2]);
-      if (!isHex(a.pos[1], 32) || ![-1, 0, 1].includes(score)) throw new Error("lcurl rate <pubkey> <-1|0|1> --key <you.json>");
+      if (!isHex(a.pos[1], 32) || ![-1, 0, 1].includes(score)) throw new Error("witcurl rate <pubkey> <-1|0|1> --key <you.json>");
       const n = await rate(home, loadKey(flag(a, "key")), a.pos[1], score);
-      console.error(`lcurl: logged by ${n} node(s)`);
+      console.error(`witcurl: logged by ${n} node(s)`);
       return n > 0 ? 0 : 1;
     }
     default: {
-      // lcurl <url> | sh
-      if (!/^https?:\/\//.test(cmd)) throw new Error(`unknown command ${cmd}; lcurl help`);
+      // witcurl <url> | sh
+      if (!/^https?:\/\//.test(cmd)) throw new Error(`unknown command ${cmd}; witcurl help`);
       const r = await witnessed(home, a, cmd);
       const body = r.verdict.run ? prepare(r.body, flag(a, "no-rewrite") !== "1") : null;
       if (!body || !lintGate(body, lintMode(flag(a, "lint")))) return 1;
@@ -169,7 +169,7 @@ if (import.meta.main) {
   main(process.argv.slice(2)).then(
     (code) => process.exit(code),
     (err) => {
-      console.error(`lcurl: ${(err as Error).message}`);
+      console.error(`witcurl: ${(err as Error).message}`);
       process.exit(2);
     },
   );

@@ -1,9 +1,9 @@
 // Rewrites `curl ... | sh` and its cousins in shell text so the download
-// goes through lcurl instead. lcurl applies this to every script it hands
+// goes through witcurl instead. witcurl applies this to every script it hands
 // out, so a script that itself pipes a download into a shell gets that
 // download witnessed too, and so on at every level, with no depth limit.
 // Each rewritten call carries DCURL_CHAIN: the hashes of the scripts
-// already running above it. lcurl refuses only a script whose hash is
+// already running above it. witcurl refuses only a script whose hash is
 // already in its chain, a loop (A runs B runs A), never a deep but finite
 // chain of distinct installers.
 //
@@ -14,7 +14,7 @@
 //   eval "$(curl -fsSL URL)"
 // The text is otherwise left byte for byte. Comments are not touched.
 // Downloads saved to a file and run later (curl -o x.sh && sh x.sh) are
-// not recognised; lcurl's report says how many rewrites it made.
+// not recognised; witcurl's report says how many rewrites it made.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -38,7 +38,7 @@ export type Rewrite = { text: string; count: number };
 
 // chain null: a file the user rewrites, run at top level, so no prefix
 export function rewrite(text: string, chain: string[] | null = []): Rewrite {
-  const call = (url: string) => (chain === null || chain.length === 0 ? `lcurl ${url}` : `DCURL_CHAIN=${chain.join(",")} lcurl ${url}`);
+  const call = (url: string) => (chain === null || chain.length === 0 ? `witcurl ${url}` : `DCURL_CHAIN=${chain.join(",")} witcurl ${url}`);
   let count = 0;
   const swap = (segment: string): string | null => {
     // words before the fetcher that leave it the command: a Dockerfile
@@ -93,7 +93,7 @@ export function chainId(blob: Buffer): string {
   return sha256hex(blob).slice(0, 16);
 }
 
-// what dcurl and lcurl do to a script before handing it out: refuse a
+// what dcurl and witcurl do to a script before handing it out: refuse a
 // loop, else rewrite its nested downloads (unless asked not to) so each
 // carries the chain with this script added
 export function prepare(blob: Buffer, enabled: boolean, say: (s: string) => void = (s) => console.error(s)): Buffer | null {
@@ -105,7 +105,7 @@ export function prepare(blob: Buffer, enabled: boolean, say: (s: string) => void
   }
   if (!enabled) return blob;
   const r = rewrite(blob.toString("utf8"), [...chain, id]);
-  if (r.count > 0) say(`  rewrite: ${r.count} nested curl | sh call(s) now go through lcurl (--no-rewrite to keep them)`);
+  if (r.count > 0) say(`  rewrite: ${r.count} nested curl | sh call(s) now go through witcurl (--no-rewrite to keep them)`);
   return r.count > 0 ? Buffer.from(r.text) : blob;
 }
 

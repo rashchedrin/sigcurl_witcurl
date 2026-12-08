@@ -78,7 +78,7 @@ def Occurs(+h: H, t: H) -> Type:
     case HNode{+l, +r}:
       Or({h == HNode{l, r} : H}, Or(Occurs(h, l), Occurs(h, r)))
 
-# lcurl
+# witcurl
 # -----
 
 def is_lrun(v: Core.LVerdict) -> Bool:

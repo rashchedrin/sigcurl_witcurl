@@ -13,10 +13,10 @@ export type SandboxOpts = {
   rw?: string[]; // host directories to bind read-write, at the same path
   ro?: string[]; // host directories to bind read-only, at the same path
   shell?: string; // interpreter, /bin/sh by default
-  // nested lcurl inside the sandbox: dcurl and node read-only, and a copy
+  // nested witcurl inside the sandbox: dcurl and node read-only, and a copy
   // of the user's dcurl home (so a script cannot edit the real trust
   // store); the rewritten calls carry their own DCURL_CHAIN
-  lcurl?: { home: string };
+  witcurl?: { home: string };
 };
 
 const DCURL_DIR = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
@@ -45,10 +45,10 @@ export function bwrapArgs(work: string, script: string, args: string[], o: Sandb
     a.push("--share-net");
     for (const f of ["/etc/resolv.conf", "/etc/hosts", "/etc/ssl", "/etc/ca-certificates", "/etc/nsswitch.conf"]) a.push("--ro-bind-try", f, f);
   }
-  if (o.lcurl) {
+  if (o.witcurl) {
     const nodeRoot = path.dirname(path.dirname(fs.realpathSync(process.execPath)));
     a.push("--ro-bind", DCURL_DIR, DCURL_DIR, "--ro-bind", nodeRoot, nodeRoot);
-    a.push("--bind", o.lcurl.home, "/dcurl-home", "--setenv", "DCURL_HOME", "/dcurl-home");
+    a.push("--bind", o.witcurl.home, "/dcurl-home", "--setenv", "DCURL_HOME", "/dcurl-home");
     a.push("--setenv", "PATH", `${DCURL_DIR}/bin:${nodeRoot}/bin:/usr/local/bin:/usr/bin:/bin`);
   }
   for (const d of o.ro ?? []) a.push("--ro-bind", path.resolve(d), path.resolve(d));
@@ -57,7 +57,7 @@ export function bwrapArgs(work: string, script: string, args: string[], o: Sandb
   return a;
 }
 
-// a throwaway copy of the user's dcurl home for nested lcurl calls
+// a throwaway copy of the user's dcurl home for nested witcurl calls
 export function homeCopy(home: string, work: string): string {
   const dst = path.join(work, ".dcurl-home");
   fs.mkdirSync(dst, { recursive: true });
@@ -70,7 +70,7 @@ export function homeCopy(home: string, work: string): string {
 export function runSandboxed(blob: Buffer, args: string[], o: SandboxOpts & { home?: string } = {}): number {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "dcurl-"));
   try {
-    if (o.home !== undefined && o.net) o = { ...o, lcurl: { home: homeCopy(o.home, work) } };
+    if (o.home !== undefined && o.net) o = { ...o, witcurl: { home: homeCopy(o.home, work) } };
     fs.writeFileSync(path.join(work, "script"), blob, { mode: 0o500 });
     const r = spawnSync("bwrap", bwrapArgs(work, "script", args, o), { stdio: "inherit" });
     if (r.error) throw new Error(`bwrap: ${r.error.message} (install bubblewrap)`);

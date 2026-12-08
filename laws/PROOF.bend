@@ -448,7 +448,7 @@ def Laws.inclusion_sound(path, h, root, e):
 def Laws.leaf_not_node(x, l, r):
   e => leaf_not_node(x, l, r, e)
 
-# lcurl
+# witcurl
 # -----
 
 def and_l(a: Bool, -b: Bool, e: {Bool.and(a, b) == True{} : Bool}) -> {a == True{} : Bool}:
@@ -466,7 +466,7 @@ def and_r(a: Bool, -b: Bool, e: {Bool.and(a, b) == True{} : Bool}) -> {b == True
       e
 
 def lgo_law(agreed: Bool, enough: Bool, logged: Bool, flagged: Bool)
-  -> {Spec.is_lrun(Core.lcurl_go(agreed, enough, logged, flagged))
+  -> {Spec.is_lrun(Core.witcurl_go(agreed, enough, logged, flagged))
       == Bool.and(agreed, Bool.and(enough, Bool.and(logged, Bool.not(flagged)))) : Bool}:
   match agreed:
     case False{}:
@@ -487,7 +487,7 @@ def lgo_law(agreed: Bool, enough: Bool, logged: Bool, flagged: Bool)
                   {==}
 
 def lgo_flag(agreed: Bool, enough: Bool, logged: Bool)
-  -> {Spec.is_lrun(Core.lcurl_go(agreed, enough, logged, True{})) == False{} : Bool}:
+  -> {Spec.is_lrun(Core.witcurl_go(agreed, enough, logged, True{})) == False{} : Bool}:
   match agreed:
     case False{}:
       {==}
@@ -502,7 +502,7 @@ def lgo_flag(agreed: Bool, enough: Bool, logged: Bool)
             case True{}:
               {==}
 
-def Laws.lcurl_exec_witnessed(own, ws, q, logged, flagged):
+def Laws.witcurl_exec_witnessed(own, ws, q, logged, flagged):
   lgo_law(Core.agree(own, ws), Core.version_ok(q, List.length(&2, Nat, ws)), logged, flagged)
 
 def Laws.agree_means_same(own, ws, ok):

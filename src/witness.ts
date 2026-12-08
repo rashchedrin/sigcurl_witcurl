@@ -1,9 +1,9 @@
-// How a log node fetches a URL for lcurl, without becoming a weapon.
+// How a log node fetches a URL for witcurl, without becoming a weapon.
 //  - Only http(s), never private, loopback or link-local addresses (checked
 //    at connect time, per redirect hop, so DNS rebinding cannot slip by).
 //  - Only URLs the site itself tells people to pipe into a shell: the page
 //    the user names (same host) or the site's front page must mention the
-//    URL next to `| sh` or `| bash`. lcurl is not a free fetch-anything proxy.
+//    URL next to `| sh` or `| bash`. witcurl is not a free fetch-anything proxy.
 //  - Each URL is fetched at most once per window per node, however many
 //    clients ask; each host at most HOST_PER_HOUR times an hour.
 //  - Redirects stay on the same host, so an endorsed page on one site
@@ -81,7 +81,7 @@ function get1(u: URL, o: FetchOpts): Promise<{ status: number; location?: string
   const mod = u.protocol === "https:" ? https : http;
   const max = o.max ?? MAX_SCRIPT;
   return new Promise((ok, fail) => {
-    const req = mod.request(u, { method: "GET", lookup: guardedLookup(o.allowPrivate ?? false), timeout: 15_000, headers: { "user-agent": o.userAgent ?? "lcurl-witness/1" } }, (res) => {
+    const req = mod.request(u, { method: "GET", lookup: guardedLookup(o.allowPrivate ?? false), timeout: 15_000, headers: { "user-agent": o.userAgent ?? "witcurl-witness/1" } }, (res) => {
       const parts: Buffer[] = [];
       let n = 0;
       res.on("data", (c: Buffer) => {
@@ -129,7 +129,7 @@ export class WitnessDesk {
     const t = this.endorsed.get(key);
     if (t !== undefined && this.now() - t < ENDORSE_TTL_MS) return;
     const no = this.refused.get(key);
-    if (no !== undefined && this.now() - no < NEGATIVE_TTL_MS) throw new Error(`${u.host} does not tell users to pipe ${url} into a shell; lcurl will not fetch it`);
+    if (no !== undefined && this.now() - no < NEGATIVE_TTL_MS) throw new Error(`${u.host} does not tell users to pipe ${url} into a shell; witcurl will not fetch it`);
     const pages = page ? [page] : [`${u.protocol}//${u.host}/`];
     for (const p of pages) {
       if (new URL(p).host !== u.host) throw new Error("the page must be on the script's own host");
@@ -149,7 +149,7 @@ export class WitnessDesk {
     }
     this.refused.set(key, this.now());
     if (this.refused.size > 100_000) this.refused.clear();
-    throw new Error(`${u.host} does not tell users to pipe ${url} into a shell; lcurl will not fetch it`);
+    throw new Error(`${u.host} does not tell users to pipe ${url} into a shell; witcurl will not fetch it`);
   }
 
   // every outbound request counts against its host and the whole node

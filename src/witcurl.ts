@@ -1,9 +1,9 @@
-// lcurl: "logging curl", for sites that only offer curl | sh. It cannot
+// witcurl: "logging curl", for sites that only offer curl | sh. It cannot
 // tell who wrote the script, so it gives weaker guarantees than dcurl:
 // only that everybody gets the same bytes, and that a public, signed,
-// append-only record says which bytes and when. lcurl fetches the URL itself
+// append-only record says which bytes and when. witcurl fetches the URL itself
 // and asks every log node to fetch it too. Each node signs what it saw and
-// logs it, and the witnesses are cross-logged across the nodes. lcurl
+// logs it, and the witnesses are cross-logged across the nodes. witcurl
 // runs nothing until a quorum of nodes saw exactly its bytes, their
 // testimony is provably in the logs, and no moderator you trust flagged
 // the bytes. The verdict comes from the Bend core.
@@ -23,7 +23,7 @@ export type Witness = { node: string; w: Envelope; content: string };
 
 export { mark, moderators, rate, reputation, setModerators } from "./moderation.ts";
 
-export type LcurlResult = {
+export type WitcurlResult = {
   url: string;
   own: string;
   body: Buffer;
@@ -34,7 +34,7 @@ export type LcurlResult = {
   notes: string[];
 };
 
-export type LcurlOpts = { page?: string; minReputation?: number; now?: number; keep?: boolean };
+export type WitcurlOpts = { page?: string; minReputation?: number; now?: number; keep?: boolean };
 
 async function post<T>(url: string, v: unknown): Promise<T> {
   const r = await fetch(url, { method: "POST", body: JSON.stringify(v), headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(60_000) });
@@ -46,12 +46,12 @@ async function post<T>(url: string, v: unknown): Promise<T> {
 // Fetching
 // --------
 
-export async function lcurl(home: Home, url: string, opts: LcurlOpts = {}): Promise<LcurlResult> {
+export async function witcurl(home: Home, url: string, opts: WitcurlOpts = {}): Promise<WitcurlResult> {
   const cfg = home.config();
   const now = opts.now ?? Date.now();
   const notes: string[] = [];
   // our own copy first: the one we would run
-  const { body } = await guardedGet(url, { allowPrivate: true, userAgent: "lcurl/1" });
+  const { body } = await guardedGet(url, { allowPrivate: true, userAgent: "witcurl/1" });
   const own = sha256hex(body);
 
   // every node fetches it too, and signs and logs what it saw
@@ -112,7 +112,7 @@ export async function lcurl(home: Home, url: string, opts: LcurlOpts = {}): Prom
   // moderators: marks on these bytes, from anyone; only trusted ones count
   const { marks, flagged: isFlagged } = moderation(home, views.filter((v) => v.ok), own, opts.minReputation);
 
-  const verdict = Core.lcurlDecide(0, ws, cfg.quorum, logged >= cfg.quorum, isFlagged);
+  const verdict = Core.witcurlDecide(0, ws, cfg.quorum, logged >= cfg.quorum, isFlagged);
   return { url, own, body, witnesses, logged, marks, verdict, notes };
 }
 

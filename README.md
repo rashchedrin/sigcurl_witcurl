@@ -15,7 +15,7 @@ signed statement that `name@version` is the blob with this sha256.
 
 | Tool | For | Install |
 |---|---|---|
-| Node.js 24+ | dcurl and lcurl themselves (no npm packages) | `sudo apt install nodejs` |
+| Node.js 24+ | dcurl and witcurl themselves (no npm packages) | `sudo apt install nodejs` |
 | bubblewrap | the sandbox, and sandboxing ShellCheck | `sudo apt install bubblewrap` |
 | ShellCheck | `--lint` (optional; `--lint strict` requires it) | `sudo apt install shellcheck` |
 | Bun 1.4.5 + Bend2 | checking laws, rebuilding `core.mjs` (developers only) | see INSTALL.md |
@@ -28,7 +28,7 @@ archive or from pinned, hash-checked releases, with no `curl | sh` anywhere.
 
 ```bash
 ./run.sh help                 # the CLI (needs Node 24+, bubblewrap)
-./run.sh lcurl help           # lcurl, the witnessed curl | sh (or put bin/ on PATH)
+./run.sh witcurl help           # witcurl, the witnessed curl | sh (or put bin/ on PATH)
 ./run.sh test                 # the test suite
 ./run.sh laws                 # check the laws in Bend2, then with its Lean-proven kernel
 ./run.sh build-core           # compile laws/core.bend to laws/core.mjs
@@ -118,7 +118,7 @@ copy of it. `laws/LAWS.bend` states the laws and `laws/PROOF.bend` proves them.
 | `prefix_trans`: verified log views chain, so keeping only the latest is enough | model | proven |
 | `inclusion_sound`: if an audit path climbs from `h` to the root, `h` is in the tree | model (symbolic hashes) | proven |
 | `leaf_not_node`: leaf and node hashes never collide | model | proven |
-| `lcurl_exec_witnessed`: lcurl runs exactly when every witness saw your bytes, there are at least `quorum` of them, they are provably logged, and no trusted moderator flagged the bytes | about running code | proven |
+| `witcurl_exec_witnessed`: witcurl runs exactly when every witness saw your bytes, there are at least `quorum` of them, they are provably logged, and no trusted moderator flagged the bytes | about running code | proven |
 | `agree_means_same`: "agree" means every witness hash equals yours, not just most of them | about running code | proven |
 | `flag_blocks`: a trusted flag always blocks | about running code | proven |
 | `trusted_flag_blocks`: no number of other moderators' marks, before or after it, outweighs a trusted moderator's current malicious verdict | about running code | proven |
@@ -151,22 +151,22 @@ Bend2's own caveats also apply. Its compiler is young and largely
 AI-written, and only `--verdict`'s kernel has a Lean proof. The
 `.bend`→kernel translation and the JS backend are not proven.
 
-## lcurl: for sites that only offer curl | sh
+## witcurl: for sites that only offer curl | sh
 
-`lcurl https://example.com/install | sh` stands in for `curl ... | sh` when the
+`witcurl https://example.com/install | sh` stands in for `curl ... | sh` when the
 site gives you nothing better. The name means *logging curl*. It is kept
 separate from dcurl on purpose, because its guarantees are weaker.
 
-1. lcurl downloads the script.
+1. witcurl downloads the script.
 2. It asks every log node to download it too. Each node fetches a given URL
    at most once per minute, however many clients ask.
 3. Each node signs a *witness* record ("at time T, this URL served bytes with
    sha256 H") and appends the record to its
    log. Every witness is then cross-logged on every node.
-4. lcurl mirrors the logs. It checks that each witness is in them, using
+4. witcurl mirrors the logs. It checks that each witness is in them, using
    consistency and inclusion proofs, and gossips the tree heads (STHs).
 5. It looks up moderator marks on those bytes.
-6. The Bend core decides. lcurl prints or runs the script only if:
+6. The Bend core decides. witcurl prints or runs the script only if:
    - **every** witness saw exactly your bytes;
    - at least `quorum` nodes witnessed it;
    - those witnesses are provably logged;
@@ -174,27 +174,27 @@ separate from dcurl on purpose, because its guarantees are weaker.
 
 **What this buys you.** A site, CDN or MITM can no longer quietly serve a
 backdoor to just you: one differing witness blocks the run, and your copy is
-kept in `$DCURL_HOME/evidence/` (lcurl keeps a copy of every script; `lcurl prove <file>` shows its signed witnesses). If it serves the backdoor to *everyone*,
+kept in `$DCURL_HOME/evidence/` (witcurl keeps a copy of every script; `witcurl prove <file>` shows its signed witnesses). If it serves the backdoor to *everyone*,
 even briefly, the network holds signed, timestamped records from many
 independent witnesses of exactly which bytes (by hash): a public record of the
 attack.
 
 **What it does not buy you.**
-- lcurl cannot tell who wrote the script. A malicious author, or a
+- witcurl cannot tell who wrote the script. A malicious author, or a
   compromised site that serves the same bad script to everybody, passes;
   only moderators can catch that.
 - Sites that change the script on every request (timestamps, per-user
-  tokens) always mismatch, so lcurl refuses them.
+  tokens) always mismatch, so witcurl refuses them.
 - A node that lies about what it saw can block runs (a DoS), but its lie is
   signed and logged.
 - Prefer dcurl when the publisher offers it.
 
 **Moderators** (dcurl uses the same ones, as its 11th check, `clean`).
 Anyone can be a moderator: a key that logs `verdict` marks
-(`lcurl mark <sha256> malicious|clean`). Marks are permanent log entries, so a
+(`witcurl mark <sha256> malicious|clean`). Marks are permanent log entries, so a
 moderator's whole track record is public.
-- You choose whose marks count with `lcurl mod trust <key>`.
-- Reputation comes from `rating` events (`lcurl rate <key> -1|0|1`). A
+- You choose whose marks count with `witcurl mod trust <key>`.
+- Reputation comes from `rating` events (`witcurl rate <key> -1|0|1`). A
   moderator's reputation is the sum of the latest ratings given to it by
   moderators you already trust, and self-ratings don't count. With
   `--min-reputation N`, moderators at or above N count too.
@@ -217,11 +217,11 @@ moderator's whole track record is public.
   rebinding can't get around it. (`--allow-private-targets 1` turns this off,
   for tests only.)
 - A site that offers curl | sh does get one fetch per node per minute while
-  people use lcurl on it. That's the price of the advice.
+  people use witcurl on it. That's the price of the advice.
 
 ## ShellCheck (a linter, not a malware scanner)
 
-Before `cat`, `run` or `verify` hands over the bytes, dcurl and lcurl run
+Before `cat`, `run` or `verify` hands over the bytes, dcurl and witcurl run
 ShellCheck on them, inside the same bubblewrap sandbox as the scripts.
 ShellCheck parses untrusted input too.
 
@@ -239,22 +239,22 @@ Install it from Ubuntu's signed archive with `sudo apt install shellcheck`.
 
 ## Abuse and failure
 
-What dcurl and lcurl do so that the network is neither a weapon nor a
+What dcurl and witcurl do so that the network is neither a weapon nor a
 free-for-all. The limits are defaults; `dcurl node` takes flags for them.
 
 | Abuse | Mitigation |
 |---|---|
 | Using the nodes as free file hosting (illegal content, warez) | A blob is served only after a logged *publish* names it (a publisher identity with proof of work and a quota), and only as a download (`attachment`, `nosniff`, CSP `sandbox`), never as a web page. Uploads nobody publishes are deleted after 1 hour. |
-| A site that offers `curl … \| sh` for illegal content (lcurl) | Nodes store only the hash and the signed witness, never the bytes, and serve nothing. Users get the script from the site itself, as with plain curl. Hashes on the operator's `--denylist` file, or taken down, are not witnessed at all, so lcurl gets no quorum and refuses them. |
+| A site that offers `curl … \| sh` for illegal content (witcurl) | Nodes store only the hash and the signed witness, never the bytes, and serve nothing. Users get the script from the site itself, as with plain curl. Hashes on the operator's `--denylist` file, or taken down, are not witnessed at all, so witcurl gets no quorum and refuses them. |
 | Anonymous moderators making nodes store something | A verdict never makes a node store bytes. An operator may run an archive of their own (`--keep-evidence 1`). It holds only small text shell scripts (256 KB, UTF-8, no binary), is never served, and keeps a script past 90 days only for a malicious verdict by a moderator that operator named (`--archive-moderator`). |
-| Evidence without anyone storing it centrally | lcurl keeps a copy of every script you were served in `$DCURL_HOME/evidence/` (`--no-keep` to skip). `lcurl prove <file>` shows the signed witnesses of those exact bytes from verified logs: which URL served them, when, and to which nodes. Anyone can check them; nobody can fake them. |
+| Evidence without anyone storing it centrally | witcurl keeps a copy of every script you were served in `$DCURL_HOME/evidence/` (`--no-keep` to skip). `witcurl prove <file>` shows the signed witnesses of those exact bytes from verified logs: which URL served them, when, and to which nodes. Anyone can check them; nobody can fake them. |
 | Hiding data in log entries | Entries are capped at 8 KB, free-text fields at 500 to 1000 characters, and envelopes reject unknown fields. |
 | Illegal content that did get published | `dcurl takedown <sha256>`: the operator deletes the bytes from its mirror and logs a signed takedown entry. The node then refuses to store, serve or re-publish those bytes, including after a restart. The hash and the history stay, so removal is public, not silent. Each operator decides for its own mirror. |
 | Filling a node's disk | 16 MB per blob, 512 MB per publisher, 10 GB per node. |
 | Spam identities, verdicts and ratings (Sybil) | Proof of work: 20 bits, about a second of CPU, for every new publisher, verdict and rating. Reputation counts only ratings from moderators you already trust, so a crowd of fake raters adds nothing. |
 | Flooding a node | Per client address, per minute: 1200 reads, 60 writes, 20 witness requests, 512 MB of blobs. Header and request timeouts, a connection cap, and size checks before a body is read. Merkle proofs use cached subtrees, so a request costs O(log² n) hashes, not a rehash of the log. |
 | Replaying tree heads to make a node hammer its peers | Each pair of heads is compared once. |
-| Using our nodes to DDoS someone else (lcurl) | A node fetches only URLs the same host tells users to pipe into a shell. Limits: once a minute per URL, 30 an hour per host, 600 an hour per node, 8 at a time. Redirects must stay on the same host. A host that did not endorse a URL is not asked again for 10 minutes, and its endorsement page is fetched at most once per 5 minutes. Private, loopback and link-local addresses are refused at every DNS answer and redirect. |
+| Using our nodes to DDoS someone else (witcurl) | A node fetches only URLs the same host tells users to pipe into a shell. Limits: once a minute per URL, 30 an hour per host, 600 an hour per node, 8 at a time. Redirects must stay on the same host. A host that did not endorse a URL is not asked again for 10 minutes, and its endorsement page is fetched at most once per 5 minutes. Private, loopback and link-local addresses are refused at every DNS answer and redirect. |
 | A hostile log or mirror sending endless data | The client reads at most 64 MB of JSON, and at most the event's declared size for a blob. |
 | A script that fetches itself forever | Nested calls carry `DCURL_CHAIN`, the hashes of the scripts running above them. A script already in its own chain is a loop and is refused. There is no depth limit. |
 | A moderator's mistake | Moderators can change a verdict. Only their latest one counts; earlier ones stay in the log as history. On a tie, malicious wins. |
@@ -274,14 +274,14 @@ other item in this table is tested (`test/abuse.test.ts`), not proven.
 ## Nested curl | sh, rewritten
 
 A script that itself runs `curl ... | sh` would undo all of this. So every
-script dcurl and lcurl hand out is rewritten first, and every download it
-pipes into a shell goes through lcurl. This covers:
+script dcurl and witcurl hand out is rewritten first, and every download it
+pipes into a shell goes through witcurl. This covers:
 - `curl | sh` and `wget -qO- | bash`, with or without `sudo`;
 - `sh -c "$(curl ...)"`;
 - `bash <(curl ...)`, `source <(...)` and `. <(...)`;
 - `eval "$(curl ...)"`.
 
-Each nested lcurl rewrites what it hands out too, so this applies at every
+Each nested witcurl rewrites what it hands out too, so this applies at every
 level, with no depth limit. Only loops are refused: a script whose hash
 is already running above it. `--no-rewrite` turns it off.
 
@@ -289,7 +289,7 @@ With `run --net`, the sandbox gets a read-only dcurl and a throwaway copy
 of your trust settings for the nested calls. Without `--net` the nested
 calls simply fail, so nothing runs unverified.
 
-`lcurl rewrite <file-or-dir>` shows the same rewrite for your own files:
+`witcurl rewrite <file-or-dir>` shows the same rewrite for your own files:
 - shell scripts;
 - Dockerfiles and Makefiles;
 - CI YAML.
@@ -348,9 +348,9 @@ src/merkle.ts     RFC 9162 trees and proofs       src/events.ts    events, keys,
 src/node.ts       log node + gossip               src/client.ts    verifying client
 src/publisher.ts  publisher side                  src/sandbox.ts   bubblewrap
 src/cli.ts        the dcurl CLI                   INSTALL.md       how Bend2 was installed
-src/lcurl.ts      lcurl client, moderators        src/witness.ts   guarded fetching for witnesses
-src/lcurl_cli.ts  the lcurl CLI                   bin/dcurl, bin/lcurl  wrappers to put on PATH
-src/lint.ts       ShellCheck gate                 src/rewrite.ts   nested curl | sh to lcurl
+src/witcurl.ts      witcurl client, moderators        src/witness.ts   guarded fetching for witnesses
+src/witcurl_cli.ts  the witcurl CLI                   bin/dcurl, bin/witcurl  wrappers to put on PATH
+src/lint.ts       ShellCheck gate                 src/rewrite.ts   nested curl | sh to witcurl
 src/moderation.ts moderators, reputation          src/limits.ts    rate limits (Bend admit)
 src/pow.ts        proof of work
 ```

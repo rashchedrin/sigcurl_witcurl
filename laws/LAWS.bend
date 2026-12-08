@@ -111,19 +111,19 @@ law leaf_not_node:
   for +r: Spec.H
   {Spec.HLeaf{x} != Spec.HNode{l, r} : Spec.H}
 
-# lcurl: witnessed fetch (runs)
+# witcurl: witnessed fetch (runs)
 # -----------------------------
 
-# LAW: lcurl runs exactly when every witness saw our bytes, there are at
+# LAW: witcurl runs exactly when every witness saw our bytes, there are at
 # least q of them, their records are provably logged, and no trusted
 # moderator flagged the bytes
-law lcurl_exec_witnessed:
+law witcurl_exec_witnessed:
   for +own: Nat
   for +ws: List<&2, Nat>
   for +q: Nat
   for logged: Bool
   for flagged: Bool
-  {Spec.is_lrun(Core.lcurl_decide(own, ws, q, logged, flagged))
+  {Spec.is_lrun(Core.witcurl_decide(own, ws, q, logged, flagged))
     == Bool.and(Core.agree(own, ws), Bool.and(Core.version_ok(q, List.length(&2, Nat, ws)),
        Bool.and(logged, Bool.not(flagged)))) : Bool}
 
@@ -140,7 +140,7 @@ law flag_blocks:
   for +ws: List<&2, Nat>
   for +q: Nat
   for logged: Bool
-  {Spec.is_lrun(Core.lcurl_decide(own, ws, q, logged, True{})) == False{} : Bool}
+  {Spec.is_lrun(Core.witcurl_decide(own, ws, q, logged, True{})) == False{} : Bool}
 
 # LAW: a trusted moderator's current malicious verdict is never drowned out
 # by any number of other moderators' marks, before or after it

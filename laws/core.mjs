@@ -352,7 +352,7 @@ function $agree(_own_0, _ws_0) {
   }
 }
 
-function $lcurl_go(_agreed_0, _enough_0, _logged_0, _flagged_0) {
+function $witcurl_go(_agreed_0, _enough_0, _logged_0, _flagged_0) {
   if (!_agreed_0) {
     return {$: "LRefuse", "code": 1};
   } else {
@@ -372,8 +372,8 @@ function $lcurl_go(_agreed_0, _enough_0, _logged_0, _flagged_0) {
   }
 }
 
-function $lcurl_decide(_own_0, _ws_0, _q_0, _logged_0, _flagged_0) {
-  return $lcurl_go($$agree(_own_0, _ws_0), $$version_ok(_q_0, $$List_length(_ws_0)), _logged_0, _flagged_0);
+function $witcurl_decide(_own_0, _ws_0, _q_0, _logged_0, _flagged_0) {
+  return $witcurl_go($$agree(_own_0, _ws_0), $$version_ok(_q_0, $$List_length(_ws_0)), _logged_0, _flagged_0);
 }
 
 function $mark_hits(_m_0, _trusted_0) {
@@ -505,8 +505,8 @@ const $$next_used = $next_used;export default {
   "key_state_active": run_lib((a0,a1) => run_loop($key_state_active(a0,nat_in(a1))), 2),
   "key_active": run_lib((a0,a1) => run_loop($key_active(a0,nat_in(a1))), 2),
   "agree": run_lib((a0,a1) => run_loop($agree(nat_in(a0),a1)), 2),
-  "lcurl_go": run_lib((a0,a1,a2,a3) => run_loop($lcurl_go(a0,a1,a2,a3)), 4),
-  "lcurl_decide": run_lib((a0,a1,a2,a3,a4) => run_loop($lcurl_decide(nat_in(a0),a1,nat_in(a2),a3,a4)), 5),
+  "witcurl_go": run_lib((a0,a1,a2,a3) => run_loop($witcurl_go(a0,a1,a2,a3)), 4),
+  "witcurl_decide": run_lib((a0,a1,a2,a3,a4) => run_loop($witcurl_decide(nat_in(a0),a1,nat_in(a2),a3,a4)), 5),
   "mark_hits": run_lib((a0,a1) => run_loop($mark_hits(a0,a1)), 2),
   "flagged": run_lib((a0,a1) => run_loop($flagged(a0,a1)), 2),
   "release_live": run_lib((a0,a1) => run_loop($release_live(a0,nat_in(a1))), 2),

@@ -10,7 +10,7 @@ import { LogNode, type Peer } from "./node.ts";
 import * as Pub from "./publisher.ts";
 import { lintGate, lintMode } from "./lint.ts";
 import { prepare } from "./rewrite.ts";
-import * as LcurlCli from "./lcurl_cli.ts";
+import * as WitcurlCli from "./witcurl_cli.ts";
 import { runSandboxed } from "./sandbox.ts";
 import { seal, type PublishBody, type TakedownBody } from "./events.ts";
 
@@ -35,11 +35,11 @@ Client:
   dcurl lock <name>[@<v>]                verify, then pin it in ./dcurl.lock
   Common: --lock <file> (default ./dcurl.lock when present)
           --min-reputation <n>  also count moderators your moderators rate >= n
-          --no-rewrite     keep nested curl | sh as is (default: rewritten to lcurl)
+          --no-rewrite     keep nested curl | sh as is (default: rewritten to witcurl)
           --lint off|warn|strict  ShellCheck before cat/run/verify (default warn;
                    strict refuses errors and warnings). It finds bugs, not malice.
 
-Moderators (shared with lcurl):
+Moderators (shared with witcurl):
   dcurl mod trust <pubkey> [label] | untrust <pubkey> | list
   dcurl mark <sha256> malicious|clean --key <mod.json> [--note text]
   dcurl rate <moderator-pubkey> <-1|0|1> --key <you.json>
@@ -54,7 +54,7 @@ Publisher:
 
 Log node:
   dcurl node --dir <dir> --port <p> [--host 127.0.0.1] [--peer <url>=<pubkey>]... [--gossip-ms 10000]
-             [--allow-private-targets 1]   (lcurl may witness private addresses: tests only)
+             [--allow-private-targets 1]   (witcurl may witness private addresses: tests only)
              [--pow-bits 20] [--max-blob-mb 16] [--disk-quota-gb 10] [--publisher-quota-mb 512]
              [--denylist <file of sha256>]
              [--keep-evidence 1 [--archive-moderator <pubkey>]...]   (an archive of your own:
@@ -263,8 +263,8 @@ export async function main(argv: string[]): Promise<number> {
     case "mark":
     case "rate":
     case "rewrite":
-      // the same moderator commands as lcurl's, on the same logs
-      return LcurlCli.main(argv);
+      // the same moderator commands as witcurl's, on the same logs
+      return WitcurlCli.main(argv);
     case "withdraw": {
       const t = target(a.pos[1]);
       if (t.version === undefined) throw new Error("dcurl withdraw <name>@<version>");
@@ -277,7 +277,7 @@ export async function main(argv: string[]): Promise<number> {
         const i = p.lastIndexOf("=");
         return { url: p.slice(0, i).replace(/\/$/, ""), key: p.slice(i + 1) };
       });
-      // --allow-private-targets 1: let lcurl witness private addresses (tests, LANs only)
+      // --allow-private-targets 1: let witcurl witness private addresses (tests, LANs only)
       const num = (k: string, scale: number) => (flag(a, k) === undefined ? undefined : Number(flag(a, k)) * scale);
       const opts = Object.fromEntries(Object.entries({
         allowPrivate: flag(a, "allow-private-targets") === "1",

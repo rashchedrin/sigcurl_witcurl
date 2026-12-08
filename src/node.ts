@@ -11,7 +11,7 @@
 //  - a blob is served only once a logged publish names it, as a download,
 //    never as a web page; an upload nobody publishes is deleted after an
 //    hour;
-//  - lcurl witnesses keep only the hash and the signed record, never the
+//  - witcurl witnesses keep only the hash and the signed record, never the
 //    bytes: users get scripts from the site itself, and keep their own
 //    copies. An operator may opt in to an archive of its own (small text
 //    shell scripts only, never served), kept past its retention only for
@@ -40,7 +40,7 @@ import * as M from "./merkle.ts";
 export const MAX_ENTRY = 8 * 1024;
 
 export type NodeOpts = {
-  allowPrivate: boolean; // lcurl may witness private addresses (tests only)
+  allowPrivate: boolean; // witcurl may witness private addresses (tests only)
   powBits: number;
   maxBlob: number;
   diskQuota: number; // all blobs together
@@ -275,7 +275,7 @@ export class LogNode {
     return this.published.has(hash) && !this.denied(hash);
   }
 
-  // deletes uploads nobody published, and old lcurl evidence nobody marked
+  // deletes uploads nobody published, and old witcurl evidence nobody marked
   gc(): string[] {
     const t = this.now();
     const gone: string[] = [];
@@ -304,14 +304,14 @@ export class LogNode {
     });
   }
 
-  // lcurl: fetch url (at most once per window) and log a signed witness of
+  // witcurl: fetch url (at most once per window) and log a signed witness of
   // what came back; the bytes go to the operator's archive only if kept
   async witness(url: string, page?: string): Promise<{ witness: Envelope; index: number }> {
     if (typeof url !== "string" || url.length > 2048) throw new Error("bad url");
     if (page !== undefined && (typeof page !== "string" || page.length > 2048)) throw new Error("bad page");
     const { body: data, at } = await this.desk.fetch(url, page);
     const content = sha256hex(data);
-    // denied bytes are not witnessed, so lcurl cannot gather a quorum for them
+    // denied bytes are not witnessed, so witcurl cannot gather a quorum for them
     if (this.denied(content)) throw new Error("this content is on this log's denylist; not witnessed");
     if (this.opts.keepEvidence && isShellText(data, this.opts.maxEvidence)) this.store(content, data);
     // one witness per (url, content, window): repeated asks get the logged one

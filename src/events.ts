@@ -31,7 +31,7 @@ export type KeyBody = {
   time: number;
 };
 
-// lcurl: a log node's signed testimony "at time, url served these bytes"
+// witcurl: a log node's signed testimony "at time, url served these bytes"
 export type WitnessBody = {
   kind: "witness";
   url: string;

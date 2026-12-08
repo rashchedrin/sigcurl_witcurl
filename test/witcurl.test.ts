@@ -1,4 +1,4 @@
-// lcurl end to end: a website that offers curl | sh, three witnessing log
+// witcurl end to end: a website that offers curl | sh, three witnessing log
 // nodes, and the ways the site (or a node) can lie.
 
 import { test, before, after } from "node:test";
@@ -12,11 +12,11 @@ import type { AddressInfo } from "node:net";
 
 import { generateKey, keyId, sha256hex } from "../src/crypto.ts";
 import { Home, type Config } from "../src/client.ts";
-import { lcurl, mark, prove, rate, setModerators } from "../src/lcurl.ts";
+import { witcurl, mark, prove, rate, setModerators } from "../src/witcurl.ts";
 import { LogNode } from "../src/node.ts";
 import { endorses, isPrivate } from "../src/witness.ts";
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lcurl-test-"));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "witcurl-test-"));
 const nodes: LogNode[] = [];
 const servers: http.Server[] = [];
 let cfg: Config;
@@ -45,7 +45,7 @@ function startSite(): Promise<string> {
     const m = u.pathname.match(/^\/s\/([a-z-]+)\.sh$/);
     if (!m || !mode.has(m[1])) return void res.writeHead(404).end();
     const k = m[1];
-    const node = (req.headers["user-agent"] ?? "").startsWith("lcurl-witness");
+    const node = (req.headers["user-agent"] ?? "").startsWith("witcurl-witness");
     const h = hits.get(k) ?? { client: 0, node: 0 };
     if (node) h.node++;
     else h.client++;
@@ -95,7 +95,7 @@ after(() => {
 });
 
 test("the same bytes for everyone, witnessed and logged everywhere: runs", async () => {
-  const r = await lcurl(home(), `${site}/s/plain.sh`);
+  const r = await witcurl(home(), `${site}/s/plain.sh`);
   assert.deepEqual(r.verdict, { run: true }, r.notes.join("\n"));
   assert.equal(r.own, sha256hex(GOOD));
   assert.equal(r.witnesses.length, 3);
@@ -111,14 +111,14 @@ test("the same bytes for everyone, witnessed and logged everywhere: runs", async
 
 test("each node fetches a URL once per window, however many clients ask", async () => {
   const url = `${site}/s/again.sh`;
-  for (let i = 0; i < 4; i++) assert.equal((await lcurl(home(), url)).verdict.run, true);
+  for (let i = 0; i < 4; i++) assert.equal((await witcurl(home(), url)).verdict.run, true);
   assert.equal(hits.get("again")!.node, 3);
   assert.equal(hits.get("again")!.client, 4);
 });
 
 test("a script served only to you is caught, and the evidence kept", async () => {
   const h = home();
-  const r = await lcurl(h, `${site}/s/targeted.sh`);
+  const r = await witcurl(h, `${site}/s/targeted.sh`);
   assert.equal(r.verdict.run === false && r.verdict.code, 1);
   assert.equal(r.own, sha256hex(EVIL));
   assert.ok(r.witnesses.every((w) => w.content === sha256hex(GOOD)));
@@ -126,17 +126,17 @@ test("a script served only to you is caught, and the evidence kept", async () =>
 });
 
 test("one node seeing other bytes blocks the run", async () => {
-  const r = await lcurl(home(), `${site}/s/liar.sh`);
+  const r = await witcurl(home(), `${site}/s/liar.sh`);
   assert.equal(r.verdict.run === false && r.verdict.code, 1, r.notes.join("\n"));
   assert.equal(r.witnesses.filter((w) => w.content === sha256hex(EVIL)).length, 1);
 });
 
 test("nodes refuse URLs the site does not tell people to pipe into a shell", async () => {
-  const r = await lcurl(home(), `${site}/s/unendorsed.sh`);
+  const r = await witcurl(home(), `${site}/s/unendorsed.sh`);
   assert.equal(r.verdict.run === false && r.verdict.code, 2);
   assert.match(r.notes.join("\n"), /does not tell users/);
   // naming the page that does recommend it, on the same host, works
-  const r2 = await lcurl(home(), `${site}/s/unendorsed.sh`, { page: `${site}/docs` });
+  const r2 = await witcurl(home(), `${site}/s/unendorsed.sh`, { page: `${site}/docs` });
   assert.equal(r2.verdict.run, true, r2.notes.join("\n"));
   // a page on another host does not count
   await assert.rejects(nodes[0].witness(`${site}/s/unendorsed.sh`, "http://localhost:1/docs"), /own host/);
@@ -147,16 +147,16 @@ test("a trusted moderator's flag blocks; an untrusted one's is only shown", asyn
   const mod = generateKey();
   const h = home();
   await mark(h, mod, sha256hex(GOOD), true, "steals keys");
-  const r = await lcurl(h, url);
+  const r = await witcurl(h, url);
   assert.equal(r.verdict.run, true);
   assert.equal(r.marks.length, 1);
   assert.equal(r.marks[0].trusted, false);
   setModerators(h, { [mod.pub]: "lab" });
-  const r2 = await lcurl(h, url);
+  const r2 = await witcurl(h, url);
   assert.equal(r2.verdict.run === false && r2.verdict.code, 4);
   // a "clean" mark from someone else does not drown it out
   await mark(h, generateKey(), sha256hex(GOOD), false, "looks fine");
-  assert.equal((await lcurl(h, url)).verdict.run, false);
+  assert.equal((await witcurl(h, url)).verdict.run, false);
 });
 
 test("reputation: moderators your moderators vouch for can count too", async () => {
@@ -166,13 +166,13 @@ test("reputation: moderators your moderators vouch for can count too", async () 
   const h = home();
   setModerators(h, { [lab.pub]: "lab" });
   await mark(h, newcomer, sha256hex(GOOD), true, "found a backdoor");
-  assert.equal((await lcurl(h, url, { minReputation: 1 })).verdict.run, true);
+  assert.equal((await witcurl(h, url, { minReputation: 1 })).verdict.run, true);
   await rate(h, lab, newcomer.pub, 1);
   // self-ratings and ratings from untrusted keys do not count
   await rate(h, newcomer, newcomer.pub, 1);
-  const r = await lcurl(h, url, { minReputation: 1 });
+  const r = await witcurl(h, url, { minReputation: 1 });
   assert.equal(r.verdict.run === false && r.verdict.code, 4, r.notes.join("\n"));
-  assert.equal((await lcurl(h, url, { minReputation: 2 })).verdict.run, true);
+  assert.equal((await witcurl(h, url, { minReputation: 2 })).verdict.run, true);
 });
 
 test("nodes never fetch private addresses unless told to", async () => {
@@ -193,12 +193,12 @@ test("endorsement detection", () => {
   assert.ok(!endorses("curl https://get.example.com/other.sh | sh", u));
 });
 
-test("recursive: a nested curl | sh inside a witnessed script goes through lcurl too", async () => {
+test("recursive: a nested curl | sh inside a witnessed script goes through witcurl too", async () => {
   const h = home();
   const bin = path.join(import.meta.dirname, "..", "bin");
   // async: the nodes and the site live in this process and must keep serving
   const run = (k = "outer") => new Promise<{ stdout: string; stderr: string }>((ok) => {
-    const c = spawn("sh", ["-c", `lcurl ${site}/s/${k}.sh | sh`], { env: { ...process.env, DCURL_HOME: h.dir, PATH: `${bin}:${process.env.PATH}` } });
+    const c = spawn("sh", ["-c", `witcurl ${site}/s/${k}.sh | sh`], { env: { ...process.env, DCURL_HOME: h.dir, PATH: `${bin}:${process.env.PATH}` } });
     let stdout = "";
     let stderr = "";
     c.stdout.on("data", (d) => (stdout += d));
@@ -214,7 +214,7 @@ test("recursive: a nested curl | sh inside a witnessed script goes through lcurl
   assert.match(loop.stderr, /loop/);
   assert.match(r.stderr, /1 nested curl \| sh call/);
   // the inner script now differs for the nodes and for the nested call:
-  // the nested lcurl refuses it, so the inner never runs raw
+  // the nested witcurl refuses it, so the inner never runs raw
   mode.set("inner", "first-node");
   firstNodeServed = new Set();
   INNER = "#!/bin/sh\necho inner v2\n"; // served to the nested client only
@@ -222,12 +222,12 @@ test("recursive: a nested curl | sh inside a witnessed script goes through lcurl
   assert.doesNotMatch(r2.stdout, /inner/);
 });
 
-test("denylisted content is not witnessed, so lcurl refuses it", async () => {
+test("denylisted content is not witnessed, so witcurl refuses it", async () => {
   const h = home();
   const url = `${site}/s/plain.sh`;
   for (const n of nodes) n.opts.denylist.add(sha256hex(GOOD));
   try {
-    const r = await lcurl(h, url);
+    const r = await witcurl(h, url);
     assert.equal(r.verdict.run, false);
     assert.equal(r.witnesses.length, 0);
     assert.match(r.notes.join("\n"), /denylist/);
@@ -238,7 +238,7 @@ test("denylisted content is not witnessed, so lcurl refuses it", async () => {
 
 test("the user keeps the bytes; prove shows which logs witnessed them", async () => {
   const h = home();
-  const r = await lcurl(h, `${site}/s/plain.sh`);
+  const r = await witcurl(h, `${site}/s/plain.sh`);
   const kept = path.join(h.dir, "evidence", sha256hex(GOOD));
   assert.ok(fs.existsSync(kept));
   const p = await prove(h, fs.readFileSync(kept));
@@ -247,6 +247,6 @@ test("the user keeps the bytes; prove shows which logs witnessed them", async ()
   assert.equal((await prove(h, Buffer.from("never served"))).proofs.length, 0);
   assert.ok(r.verdict.run);
   const h2 = home();
-  await lcurl(h2, `${site}/s/plain.sh`, { keep: false });
+  await witcurl(h2, `${site}/s/plain.sh`, { keep: false });
   assert.ok(!fs.existsSync(path.join(h2.dir, "evidence")));
 });

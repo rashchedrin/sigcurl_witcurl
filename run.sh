@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # dcurl in one command.
 #   ./run.sh <dcurl args>     the CLI (./run.sh help)
-#   ./run.sh lcurl <args>     lcurl, the witnessed curl | sh (./run.sh lcurl help)
+#   ./run.sh witcurl <args>   witcurl, the witnessed curl | sh (./run.sh witcurl help)
 #   ./run.sh doctor           check that every dependency is installed
 #   ./run.sh test             the test suite
 #   ./run.sh laws             check every law, with Bend's proven kernel too
@@ -28,7 +28,7 @@ case "${1:-}" in
     # name, needed for, install hint
     ok=0
     check() { if command -v "$1" >/dev/null 2>&1; then printf '  ok       %-11s %s\n' "$1" "$2"; else printf '  MISSING  %-11s %s  (%s)\n' "$1" "$2" "$3"; [ "$4" = required ] && ok=1; fi; return 0; }
-    check node       "runs dcurl and lcurl"            "sudo apt install nodejs (24+)" required
+    check node       "runs dcurl and witcurl"          "sudo apt install nodejs (24+)" required
     check bwrap      "the sandbox"                     "sudo apt install bubblewrap" required
     check shellcheck "--lint (warn by default)"        "sudo apt install shellcheck" optional
     [ -x "$BUN" ] && echo "  ok       bun         Bend2 (./run.sh laws, build-core)" || echo "  MISSING  bun         Bend2 (see INSTALL.md)"
@@ -57,9 +57,9 @@ case "${1:-}" in
     echo "wrote laws/core.mjs"
     exit 0
     ;;
-  lcurl)
+  witcurl)
     shift
-    exec node "$DIR/src/lcurl_cli.ts" "$@"
+    exec node "$DIR/src/witcurl_cli.ts" "$@"
     ;;
   *)
     exec node "$DIR/src/cli.ts" "$@"

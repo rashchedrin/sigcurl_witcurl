@@ -8,21 +8,21 @@ import * as path from "node:path";
 import { chainId, prepare, rewrite, rewritePath } from "../src/rewrite.ts";
 
 const cases: [string, string][] = [
-  ["curl -fsSL https://get.x.io/i.sh | sh", "lcurl https://get.x.io/i.sh | sh"],
-  ["curl https://x.io/a | sudo bash -s -- --yes", "lcurl https://x.io/a | sudo bash -s -- --yes"],
-  ["wget -qO- https://x.io/a|bash", "lcurl https://x.io/a|bash"],
-  ['sh -c "$(curl -fsSL https://x.io/a)"', 'sh -c "$(lcurl https://x.io/a)"'],
-  ['bash -c "$(wget -qO- https://x.io/a)"', 'bash -c "$(lcurl https://x.io/a)"'],
-  ["bash <(curl -s https://x.io/a)", "bash <(lcurl https://x.io/a)"],
-  ["source <(curl -s https://x.io/a)", "source <(lcurl https://x.io/a)"],
-  [". <(curl -s https://x.io/a)", ". <(lcurl https://x.io/a)"],
-  ['eval "$(curl -fsSL https://x.io/a)"', 'eval "$(lcurl https://x.io/a)"'],
-  ['curl -H "Accept: x" -fsSL "$URL" | sh', 'lcurl "$URL" | sh'],
-  ["cd /tmp && curl -fsSL https://x.io/a | sh && echo done", "cd /tmp && lcurl https://x.io/a | sh && echo done"],
-  ["RUN curl -fsSL https://x.io/a | sudo -E bash -", "RUN lcurl https://x.io/a | sudo -E bash -"],
+  ["curl -fsSL https://get.x.io/i.sh | sh", "witcurl https://get.x.io/i.sh | sh"],
+  ["curl https://x.io/a | sudo bash -s -- --yes", "witcurl https://x.io/a | sudo bash -s -- --yes"],
+  ["wget -qO- https://x.io/a|bash", "witcurl https://x.io/a|bash"],
+  ['sh -c "$(curl -fsSL https://x.io/a)"', 'sh -c "$(witcurl https://x.io/a)"'],
+  ['bash -c "$(wget -qO- https://x.io/a)"', 'bash -c "$(witcurl https://x.io/a)"'],
+  ["bash <(curl -s https://x.io/a)", "bash <(witcurl https://x.io/a)"],
+  ["source <(curl -s https://x.io/a)", "source <(witcurl https://x.io/a)"],
+  [". <(curl -s https://x.io/a)", ". <(witcurl https://x.io/a)"],
+  ['eval "$(curl -fsSL https://x.io/a)"', 'eval "$(witcurl https://x.io/a)"'],
+  ['curl -H "Accept: x" -fsSL "$URL" | sh', 'witcurl "$URL" | sh'],
+  ["cd /tmp && curl -fsSL https://x.io/a | sh && echo done", "cd /tmp && witcurl https://x.io/a | sh && echo done"],
+  ["RUN curl -fsSL https://x.io/a | sudo -E bash -", "RUN witcurl https://x.io/a | sudo -E bash -"],
 ];
 
-test("every curl | sh form becomes an lcurl call, the rest untouched", () => {
+test("every curl | sh form becomes an witcurl call, the rest untouched", () => {
   for (const [a, b] of cases) assert.equal(rewrite(a).text, b, a);
 });
 
@@ -39,7 +39,7 @@ test("left alone: plain downloads, comments, pipes to other programs", () => {
 test("the chain of running scripts travels with each nested call", () => {
   const r = rewrite("curl https://a | sh\nwget -qO- https://b | bash\n", ["00112233aabbccdd", "deadbeefdeadbeef"]);
   assert.equal(r.count, 2);
-  assert.match(r.text, /^DCURL_CHAIN=00112233aabbccdd,deadbeefdeadbeef lcurl https:\/\/a \| sh$/m);
+  assert.match(r.text, /^DCURL_CHAIN=00112233aabbccdd,deadbeefdeadbeef witcurl https:\/\/a \| sh$/m);
 });
 
 test("rewrite <dir> finds shell-ish files, dry run by default, --write changes them", () => {
@@ -53,8 +53,8 @@ test("rewrite <dir> finds shell-ish files, dry run by default, --write changes t
   assert.equal(rewritePath(d, false, (s) => out.push(s)), 3);
   assert.match(fs.readFileSync(path.join(d, "install.sh"), "utf8"), /curl -fsSL/);
   assert.equal(rewritePath(d, true, () => {}), 3);
-  assert.equal(fs.readFileSync(path.join(d, "install.sh"), "utf8"), "#!/bin/sh\nlcurl https://x.io/a | sh\n");
-  assert.equal(fs.readFileSync(path.join(d, "Dockerfile"), "utf8"), "FROM x\nRUN lcurl https://x.io/b | bash\n");
+  assert.equal(fs.readFileSync(path.join(d, "install.sh"), "utf8"), "#!/bin/sh\nwitcurl https://x.io/a | sh\n");
+  assert.equal(fs.readFileSync(path.join(d, "Dockerfile"), "utf8"), "FROM x\nRUN witcurl https://x.io/b | bash\n");
   assert.match(fs.readFileSync(path.join(d, "notes.txt"), "utf8"), /^curl/);
   fs.rmSync(d, { recursive: true });
 });
@@ -66,7 +66,7 @@ test("no depth limit, only loops are refused", () => {
     process.env.DCURL_CHAIN = Array.from({ length: 100 }, (_, i) => i.toString(16).padStart(16, "0")).join(",");
     const a = Buffer.from("curl https://a | sh");
     const out = prepare(a, true, () => {})!.toString();
-    assert.match(out, new RegExp(`DCURL_CHAIN=.*,${chainId(a)} lcurl https://a`));
+    assert.match(out, new RegExp(`DCURL_CHAIN=.*,${chainId(a)} witcurl https://a`));
     // a script already running above is a loop
     process.env.DCURL_CHAIN = `0000000000000001,${chainId(a)},0000000000000002`;
     const said: string[] = [];

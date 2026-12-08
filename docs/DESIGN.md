@@ -1,0 +1,374 @@
+# sigcurl and witcurl: design, guarantees and threat model
+
+`curl https://x.sh | sh` runs whatever bytes one server sends, at that moment,
+to whoever asks. sigcurl runs a script only after **several independent logs
+agree** that a **publisher you trust** published **exactly these bytes**, as
+the **newest release you haven't already moved past**, signed with a **key the
+publisher hasn't revoked**. Then it runs the script **in a sandbox**.
+
+There is no blockchain. Like Certificate Transparency, sigcurl uses a few
+independently run, append-only Merkle logs. Anyone can check them, and nobody
+has to agree on consensus. The core object is the **publication event**: a
+signed statement that `name@version` is the blob with this sha256.
+
+## Requirements
+
+| Tool | For | Install |
+|---|---|---|
+| Node.js 24+ | sigcurl and witcurl themselves (no npm packages) | `sudo apt install nodejs` |
+| bubblewrap | the sandbox, and sandboxing ShellCheck | `sudo apt install bubblewrap` |
+| ShellCheck | `--lint` (optional; `--lint strict` requires it) | `sudo apt install shellcheck` |
+| Bun 1.4.5 + Bend2 | checking laws, rebuilding `core.mjs` (developers only) | see INSTALL.md |
+| Lean 4.34.0 | `--verdict` (developers only) | see INSTALL.md |
+
+`./run.sh doctor` checks them all. Everything comes from Ubuntu's signed
+archive or from pinned, hash-checked releases, with no `curl | sh` anywhere.
+
+## Run
+
+```bash
+./run.sh help                 # the CLI (needs Node 24+, bubblewrap)
+./run.sh witcurl help           # witcurl, the witnessed curl | sh (or put bin/ on PATH)
+./run.sh test                 # the test suite
+./run.sh laws                 # check the laws in Bend2, then with its Lean-proven kernel
+./run.sh build-core           # compile laws/core.bend to laws/core.mjs
+```
+
+A quick tour, on one machine:
+
+```bash
+./run.sh node --dir /tmp/l0 --port 7000 &      # prints its key
+./run.sh node --dir /tmp/l1 --port 7001 &
+./run.sh log add http://127.0.0.1:7000 <key0>
+./run.sh log add http://127.0.0.1:7001 <key1>
+./run.sh keygen root.json && ./run.sh genesis --root root.json   # prints the publisher id
+./run.sh keygen sign.json && ./run.sh key add <sign-pubkey> --root root.json
+./run.sh publish install.sh --name hello --version 1 --key sign.json --publisher <id>
+./run.sh trust <id> "hello's author"
+./run.sh run hello -- --flag      # verify, then run sandboxed
+./run.sh lock hello               # pin it in ./sigcurl.lock
+```
+
+## How it works
+
+- **Content addressing.** An event names the artifact by its sha256. Any mirror
+  can serve the bytes, and sigcurl rejects any bytes that don't hash to that value.
+- **Publisher signatures and keys.** A publisher is identified by its genesis
+  root key. The root key adds, revokes and rotates the signing keys, through
+  logged key events that form a hash chain. **A revocation is permanent.** It
+  also cancels the revoked key's earlier signatures, so a stolen key's
+  releases stop verifying once the publisher revokes it.
+- **Transparency logs.** Each log is an RFC 9162 Merkle tree with signed tree
+  heads (STHs), re-signed every 30 seconds.
+  - The client mirrors each log in full. Every time, it recomputes the root
+    from every entry and checks a consistency proof against the last STH it
+    saw. It also checks an inclusion proof for the event it is about to use.
+  - Indexes and the log's own policy checks are never trusted. Each event's
+    name chain (the `prev` hash and a strictly rising version) and the key
+    history are replayed locally.
+- **Quorum.** At least `quorum` logs (default 2) must name the same event as
+  the newest release. If a newer release lacks a quorum, sigcurl refuses rather
+  than fall back to an older one, so a log that withholds updates (a "freeze")
+  cannot pin you to an old version.
+- **Freshness.** sigcurl refuses STHs older than `max_age_s` (default 1h), STHs
+  from the future, and logs that shrink.
+- **Gossip.** Every node keeps the STHs it has seen of every log. Nodes pull
+  STHs from their peers and run consistency checks on them. Clients push their
+  STHs to every node and pull back what the nodes saw. Two signed STHs from one
+  log that contradict each other prove that the log showed different histories
+  to different parties (equivocation). That log is then excluded, and the
+  release is refused.
+- **Lockfile.** `sigcurl.lock` pins the publisher, version, content hash and
+  event hash of each package. sigcurl refuses:
+  - a different publisher;
+  - the same version with other bytes;
+  - any version older than the pinned one (no rollback).
+- **Withdrawing a release.** `sigcurl withdraw name@v` logs a signed
+  withdrawal, which must come from a key that is still active. A withdrawn
+  release never runs again: `latest` skips it, and asking for it by version
+  is refused. One honest log carrying the withdrawal is enough. Revoking a
+  key is the bigger hammer: it cancels every release that key signed.
+- **Refuse by default.** A publisher must be in your trust store or your
+  lockfile before anything runs.
+- **Sandbox.** The script runs under bubblewrap. By default it gets:
+  - fresh namespaces;
+  - no network;
+  - a read-only `/usr`;
+  - no home directory;
+  - an empty `/tmp`;
+  - a clean environment;
+  - one writable `/work`.
+
+  Use `--net`, `--rw <dir>` and `--ro <dir>` to grant more.
+
+## What is proven, what is tested
+
+The decision to run is made by Bend2 code: `laws/core.bend`, compiled to
+`laws/core.mjs`. `src/core.ts` calls that compiled code, not a TypeScript
+copy of it. `laws/LAWS.bend` states the laws and `laws/PROOF.bend` proves them.
+
+| Law | Kind | Status |
+|---|---|---|
+| `verify_before_exec`: the core says Run exactly when all eleven checks passed | about running code | proven |
+| `no_rollback`: a version passes only if it is ≥ the pinned one | about running code | proven |
+| `pin_monotone`: the pin never decreases, for any sequence of offers | about running code | proven |
+| `revoked_forever`: after `Revoke k`, no later history makes `k` active | about running code | proven |
+| `withdrawn_forever`: a withdrawn release is never live, whatever else is withdrawn | about running code | proven |
+| `append_only`: appending keeps the old log as a prefix | model (lists) | proven |
+| `prefix_trans`: verified log views chain, so keeping only the latest is enough | model | proven |
+| `inclusion_sound`: if an audit path climbs from `h` to the root, `h` is in the tree | model (symbolic hashes) | proven |
+| `leaf_not_node`: leaf and node hashes never collide | model | proven |
+| `witcurl_exec_witnessed`: witcurl runs exactly when every witness saw your bytes, there are at least `quorum` of them, they are provably logged, and no trusted moderator flagged the bytes | about running code | proven |
+| `agree_means_same`: "agree" means every witness hash equals yours, not just most of them | about running code | proven |
+| `flag_blocks`: a trusted flag always blocks | about running code | proven |
+| `trusted_flag_blocks`: no number of other moderators' marks, before or after it, outweighs a trusted moderator's current malicious verdict | about running code | proven |
+| `window_bound`: a rate-limit window never admits more than its budget | about running code | proven |
+| `settled_quiet`: a settled witcurl version is the only thing any witness saw at the URL for the settling time, so a short-lived swap never runs | about running code | proven |
+
+`./run.sh laws` prints **ALL PROOFS CHECK** twice for all 15 laws: once from
+Bend2's checker, and once from `--verdict`, which rechecks the proofs with
+BendTT, Bend's small kernel that comes with a Lean proof of soundness. The
+kernel was built locally with Lean 4.34.0 (see INSTALL.md). In between, it
+recompiles `core.bend` and fails if the result differs from the committed
+`core.mjs`, so the code that runs is the code that was proven.
+
+**Only tested, not proven** (`test/`):
+
+- the RFC 9162 index arithmetic in `src/merkle.ts`, which is checked against
+  brute force for every tree size up to 40, along with tampering cases;
+- SHA-256 and Ed25519 (node:crypto / OpenSSL);
+- canonical JSON;
+- HTTP, mirroring, gossip and the quorum tally;
+- the bridge that turns evidence into the eleven booleans the core reads;
+- the sandbox.
+
+The laws guarantee that **if** the booleans are right, the verdict is right.
+They do not guarantee that the TypeScript computed the booleans correctly.
+The Merkle and log laws hold in the symbolic model, where hash collisions are
+assumed impossible, and their link to the byte-level code is a design argument
+backed by tests.
+
+Bend2's own caveats also apply. Its compiler is young and largely
+AI-written, and only `--verdict`'s kernel has a Lean proof. The
+`.bend`→kernel translation and the JS backend are not proven.
+
+## witcurl: for sites that only offer curl | sh
+
+`witcurl https://example.com/install | sh` stands in for `curl ... | sh` when the
+site gives you nothing better. The name means *logging curl*. It is kept
+separate from sigcurl on purpose, because its guarantees are weaker.
+
+1. witcurl downloads the script.
+2. It asks every log node to download it too. Each node fetches a given URL
+   at most once per minute, however many clients ask.
+3. Each node signs a *witness* record ("at time T, this URL served bytes with
+   sha256 H") and appends the record to its
+   log. Every witness is then cross-logged on every node.
+4. witcurl mirrors the logs. It checks that each witness is in them, using
+   consistency and inclusion proofs, and gossips the tree heads (STHs).
+5. It looks up moderator marks on those bytes.
+6. The Bend core decides. witcurl prints or runs the script only if:
+   - **every** witness saw exactly your bytes;
+   - at least `quorum` nodes witnessed it;
+   - those witnesses are provably logged;
+   - no moderator you trust marked the bytes malicious.
+
+**Updates versus swaps.** Sites update their install scripts, and CDNs
+roll the new version out unevenly. witcurl therefore runs a version only
+once it has *settled*: some observation of it at least an hour old
+(`settle_s` in the config) has been followed only by observations of it,
+from every node. Nodes re-check a witnessed URL every 10 minutes for 24
+hours, so the timeline is continuous.
+- An honest update just waits out the settling time. A mix of old and new
+  during the rollout only delays it.
+- A version that flashes for a few minutes and disappears never settles.
+  The version that comes back after it must settle again. The flash stays
+  in the logs as signed witnesses.
+- `--accept-fresh` runs a version before it settles, still only when every
+  witness agrees.
+
+The law `settled_quiet` proves that a settled version is the only thing
+any witness saw at that URL from the cutoff on.
+
+**What this buys you.** A site, CDN or MITM can no longer quietly serve a
+backdoor to just you: one differing witness blocks the run, and your copy is
+kept in `$SIGCURL_HOME/evidence/` (witcurl keeps a copy of every script; `witcurl prove <file>` shows its signed witnesses). If it serves the backdoor to *everyone*,
+even briefly, the network holds signed, timestamped records from many
+independent witnesses of exactly which bytes (by hash): a public record of the
+attack.
+
+**What it does not buy you.**
+- witcurl cannot tell who wrote the script. A malicious author, or a
+  compromised site that serves the same bad script to everybody, passes;
+  only moderators can catch that.
+- Sites that change the script on every request (timestamps, per-user
+  tokens) always mismatch, so witcurl refuses them.
+- A node that lies about what it saw can block runs (a DoS), but its lie is
+  signed and logged.
+- Prefer sigcurl when the publisher offers it.
+
+**Moderators** (sigcurl uses the same ones, as its 11th check, `clean`).
+Anyone can be a moderator: a key that logs `verdict` marks
+(`witcurl mark <sha256> malicious|clean`). Marks are permanent log entries, so a
+moderator's whole track record is public.
+- You choose whose marks count with `witcurl mod trust <key>`.
+- Reputation comes from `rating` events (`witcurl rate <key> -1|0|1`). A
+  moderator's reputation is the sum of the latest ratings given to it by
+  moderators you already trust, and self-ratings don't count. With
+  `--min-reputation N`, moderators at or above N count too.
+- Only each moderator's latest verdict counts. A moderator corrects a
+  mistake by logging a new verdict, and the old one stays in the log.
+- A trusted moderator's current malicious verdict always blocks, by law,
+  whatever other moderators say. If you disagree with a moderator, stop
+  trusting it.
+
+**Not a DDoS cannon.**
+- A node only fetches a URL that the same host tells users to pipe into a
+  shell. The check reads the site's front page, or a page on the same host
+  that you pass with `--page`, and looks for the URL next to `curl ... | sh`
+  or `| bash`.
+- Each URL is fetched once per minute per node, and each host at most 30
+  times an hour per node.
+- Scripts are capped at 5 MB, with 15 s timeouts.
+- Nodes never fetch private, loopback or link-local addresses. The check
+  runs on every DNS answer at connect time and on every redirect, so DNS
+  rebinding can't get around it. (`--allow-private-targets 1` turns this off,
+  for tests only.)
+- A site that offers curl | sh does get one fetch per node per minute while
+  people use witcurl on it. That's the price of the advice.
+
+## ShellCheck (a linter, not a malware scanner)
+
+Before `cat`, `run` or `verify` hands over the bytes, sigcurl and witcurl run
+ShellCheck on them, inside the same bubblewrap sandbox as the scripts.
+ShellCheck parses untrusted input too.
+
+- `--lint warn` (the default) prints the findings and goes on.
+- `--lint strict` refuses a script that has any ShellCheck error or warning.
+  It also refuses when ShellCheck isn't installed, so it fails closed.
+- `--lint off` skips it.
+
+ShellCheck finds **bugs**: unquoted variables, `rm -rf $DIR/` with an empty
+`DIR`, broken conditions. It does not find **malice**: a deliberately evil
+script passes it clean. That's why it sits outside the proven core. It can
+only add a refusal after the core says Run, never turn a refusal into a run,
+so none of the laws change. It is tested, not proven.
+Install it from Ubuntu's signed archive with `sudo apt install shellcheck`.
+
+## Abuse and failure
+
+What sigcurl and witcurl do so that the network is neither a weapon nor a
+free-for-all. The limits are defaults; `sigcurl node` takes flags for them.
+
+| Abuse | Mitigation |
+|---|---|
+| Using the nodes as free file hosting (illegal content, warez) | A blob is served only after a logged *publish* names it (a publisher identity with proof of work and a quota), and only as a download (`attachment`, `nosniff`, CSP `sandbox`), never as a web page. Uploads nobody publishes are deleted after 1 hour. |
+| A site that offers `curl … \| sh` for illegal content (witcurl) | Nodes store only the hash and the signed witness, never the bytes, and serve nothing. Users get the script from the site itself, as with plain curl. Hashes on the operator's `--denylist` file, or taken down, are not witnessed at all, so witcurl gets no quorum and refuses them. |
+| Anonymous moderators making nodes store something | A verdict never makes a node store bytes. An operator may run an archive of their own (`--keep-evidence 1`). It holds only small text shell scripts (256 KB, UTF-8, no binary), is never served, and keeps a script past 90 days only for a malicious verdict by a moderator that operator named (`--archive-moderator`). |
+| Evidence without anyone storing it centrally | witcurl keeps a copy of every script you were served in `$SIGCURL_HOME/evidence/` (`--no-keep` to skip). `witcurl prove <file>` shows the signed witnesses of those exact bytes from verified logs: which URL served them, when, and to which nodes. Anyone can check them; nobody can fake them. |
+| Hiding data in log entries | Entries are capped at 8 KB, free-text fields at 500 to 1000 characters, and envelopes reject unknown fields. |
+| Illegal content that did get published | `sigcurl takedown <sha256>`: the operator deletes the bytes from its mirror and logs a signed takedown entry. The node then refuses to store, serve or re-publish those bytes, including after a restart. The hash and the history stay, so removal is public, not silent. Each operator decides for its own mirror. |
+| Filling a node's disk | 16 MB per blob, 512 MB per publisher, 10 GB per node. |
+| Spam identities, verdicts and ratings (Sybil) | Proof of work: 20 bits, about a second of CPU, for every new publisher, verdict and rating. Reputation counts only ratings from moderators you already trust, so a crowd of fake raters adds nothing. |
+| Flooding a node | Per client address, per minute: 1200 reads, 60 writes, 20 witness requests, 512 MB of blobs. Header and request timeouts, a connection cap, and size checks before a body is read. Merkle proofs use cached subtrees, so a request costs O(log² n) hashes, not a rehash of the log. |
+| Replaying tree heads to make a node hammer its peers | Each pair of heads is compared once. |
+| Using our nodes to DDoS someone else (witcurl) | A node fetches only URLs the same host tells users to pipe into a shell. Limits: once a minute per URL, 30 an hour per host, 600 an hour per node, 8 at a time. Redirects must stay on the same host. A host that did not endorse a URL is not asked again for 10 minutes, and its endorsement page is fetched at most once per 5 minutes. Private, loopback and link-local addresses are refused at every DNS answer and redirect. |
+| A hostile log or mirror sending endless data | The client reads at most 64 MB of JSON, and at most the event's declared size for a blob. |
+| A script that fetches itself forever | Nested calls carry `SIGCURL_CHAIN`, the hashes of the scripts running above them. A script already in its own chain is a loop and is refused. There is no depth limit. |
+| A moderator's mistake | Moderators can change a verdict. Only their latest one counts; earlier ones stay in the log as history. On a tie, malicious wins. |
+
+The rate-limit decision is the Bend core's `admit`, and the law
+`window_bound` proves that no window admits more than its budget. Every
+other item in this table is tested (`test/abuse.test.ts`), not proven.
+
+**Not mitigated:**
+- An attacker with many IP addresses gets many per-address budgets.
+  Behind a reverse proxy, every client looks like one address; put
+  per-client limits in the proxy.
+- Proof of work slows spam; it does not stop a well-funded spammer.
+- A takedown is per operator. Bytes one operator removes may still be
+  served by another.
+
+## Nested curl | sh, rewritten
+
+A script that itself runs `curl ... | sh` would undo all of this. So every
+script sigcurl and witcurl hand out is rewritten first, and every download it
+pipes into a shell goes through witcurl. This covers:
+- `curl | sh` and `wget -qO- | bash`, with or without `sudo`;
+- `sh -c "$(curl ...)"`;
+- `bash <(curl ...)`, `source <(...)` and `. <(...)`;
+- `eval "$(curl ...)"`.
+
+Each nested witcurl rewrites what it hands out too, so this applies at every
+level, with no depth limit. Only loops are refused: a script whose hash
+is already running above it. `--no-rewrite` turns it off.
+
+With `run --net`, the sandbox gets a read-only sigcurl and a throwaway copy
+of your trust settings for the nested calls. Without `--net` the nested
+calls simply fail, so nothing runs unverified.
+
+`witcurl rewrite <file-or-dir>` shows the same rewrite for your own files:
+- shell scripts;
+- Dockerfiles and Makefiles;
+- CI YAML.
+
+Add `--write` to apply it. Downloads saved to a file and run later
+(`curl -o x.sh && sh x.sh`) are not recognised.
+
+## Threat model
+
+**sigcurl defends against:**
+
+- a compromised download server or mirror, and MITM (content hash);
+- a forged release (signature + publisher trust);
+- a single malicious or broken log:
+  - equivocating: caught by gossip and consistency proofs;
+  - rewriting history: caught by consistency proofs and full root recompute;
+  - withholding or freezing: caught by quorum and freshness;
+- rollback to an old vulnerable version (lockfile + version check);
+- a stolen signing key, once the publisher revokes it (revocation is
+  permanent, and the root key can rotate);
+- silent targeted attacks: every release is public in several logs, so
+  serving a backdoor to just one victim leaves evidence.
+
+**sigcurl cannot fix:**
+
+- **A malicious or coerced publisher.** sigcurl proves *who* published *what*,
+  not that it is safe. The sandbox limits the damage, and the logs make the
+  release public and attributable, but it still ran.
+- **Trust-on-first-use mistakes.** If you `sigcurl trust` the wrong publisher id,
+  everything verifies. Get ids out of band.
+- **Colluding logs.** If `quorum` or more logs collude and you never gossip
+  with an honest node, they can show you a consistent fake view. Pick
+  independent operators and raise the quorum.
+- **Sybil and eclipse attacks.** If an attacker controls your whole network
+  view, including your config of logs and gossip peers, gossip finds nothing.
+  sigcurl has no global membership. You choose the logs.
+- **Stolen root keys.** If an attacker gets the root key and rotates it before
+  the publisher does, the publisher loses the identity. Keep root keys offline.
+- **Revocation lag.** Releases signed by a stolen key verify until the
+  publisher revokes that key and the revocation reaches a log you read.
+- **Sandbox escapes.** bubblewrap shares the kernel. Granting `--net`, `--rw`
+  or `--ro` widens what the script can reach. Installers that need root don't
+  fit this model.
+- **Unmonitored logs.** Nobody is alerted to a release they didn't make unless
+  someone watches the logs. Publishers should watch their own names.
+- **Clock attacks** on the freshness window, and **DoS**: an unavailable
+  quorum means sigcurl refuses, which is safe but annoying.
+
+## Layout
+
+```
+laws/core.bend    the decision core (runs)        laws/LAWS.bend   the laws
+laws/SPEC.bend    definitions the laws use        laws/PROOF.bend  the proofs
+laws/core.mjs     core.bend compiled (generated)
+src/merkle.ts     RFC 9162 trees and proofs       src/events.ts    events, keys, STHs
+src/node.ts       log node + gossip               src/client.ts    verifying client
+src/publisher.ts  publisher side                  src/sandbox.ts   bubblewrap
+src/cli.ts        the sigcurl CLI                   INSTALL.md       how Bend2 was installed
+src/witcurl.ts      witcurl client, moderators        src/witness.ts   guarded fetching for witnesses
+src/witcurl_cli.ts  the witcurl CLI                   bin/sigcurl, bin/witcurl  wrappers to put on PATH
+src/lint.ts       ShellCheck gate                 src/rewrite.ts   nested curl | sh to witcurl
+src/moderation.ts moderators, reputation          src/limits.ts    rate limits (Bend admit)
+src/pow.ts        proof of work
+```

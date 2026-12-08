@@ -1,10 +1,10 @@
 # sigcurl & witcurl
 
-**`curl … | sh` runs whatever a server hands you, right now, with your permissions. These two tools make it run only what everyone can check.**
+**`curl … | sh` runs whatever a server hands you, right now, with your permissions. These two tools make it run only what anyone can check.**
 
 ```bash
-sigcurl acme/installer | sh                      # the author signed it; independent logs agree
-witcurl https://example.com/install.sh | sh      # everyone got the same bytes, and it's on record
+sigcurl acme/installer | sh                  # runs only what the author signed and several public record servers confirm
+witcurl https://example.com/install.sh | sh  # runs only if a pool of witness servers downloaded the very same bytes, and saved a signed record of it
 ```
 
 ## The job
@@ -25,24 +25,27 @@ without wondering whether I'm the one person who got a backdoor today.*
 
 ### sigcurl: for publishers who sign
 
-The author signs each release. Several independent, append-only logs, like
-Certificate Transparency, record it. Your machine checks it all before
-anything runs.
+The author signs each release with their key, and it is written to
+several **public record servers**. These are run by different people, they
+can only add entries and never erase them, and anyone can audit them.
+Before anything runs, your machine checks the signature and checks that
+the record servers agree.
 
 - **Only what the author published**, byte for byte, checked by hash.
-- **No backdoor just for you.** Logs that show different people different histories are caught by gossip and cryptographic proofs.
-- **No silent rollback, no freeze.** Lockfiles pin versions, and a quorum of logs must agree on what the latest version is.
+- **No backdoor just for you.** The record servers compare notes, and your machine checks their math, so showing you a different history than everyone else gets caught.
+- **No sneaky downgrade.** You can't be moved back to an old, vulnerable version, or kept on one, because a lockfile pins your version and most record servers must agree on what the latest is.
 - **Mistakes can be undone.** Withdraw a bad release or revoke a stolen key, and it stops running everywhere.
 - **Moderators**, like a security lab, can flag a release. You choose whom to trust, and reputation builds on that.
 
 ### witcurl: for every site that only offers `curl | sh`
 
-No cooperation from the site is needed. When you run it, several independent nodes fetch the same URL.
-They sign what they saw and log it.
+The site doesn't need to change anything. When you run witcurl, a **pool
+of witness servers**, run by different people, downloads the same URL at
+the same time. Each one signs what it got and adds it to a public record.
 
-- **Runs only if every witness got exactly your bytes.** A script targeted at you alone is blocked, and you keep the proof.
-- **A quick swap never runs.** A new version must stay unchanged for an hour first. Honest updates wait it out, uneven CDN rollouts included. A swap that comes and goes is left on record.
-- **The record is public.** `witcurl prove script.sh` shows which URL served these exact bytes, when, and to whom. Nobody can forge that.
+- **Runs only if every witness server got exactly the bytes you got.** A script aimed at you alone is blocked, and you keep the proof.
+- **A quick swap never runs.** The witness servers keep checking the URL, and a new version must stay unchanged for an hour before it runs. Honest updates just wait it out, even when a CDN rolls them out unevenly. A swap that comes and goes stays on record.
+- **The record is public.** `witcurl prove script.sh` shows which URL served these exact bytes, when, and which witness servers saw it. Nobody can forge that.
 
 ### Both
 
@@ -52,9 +55,10 @@ They sign what they saw and log it.
 
 ## What it can't do
 
-It proves **who** published a script and that **everyone got the same one**.
+It proves **who** published a script (sigcurl), or that **every witness server got the same one you did** (witcurl).
 It does not prove the script is **safe**. A malicious author still gets
-through, and so do colluding logs or a stolen root key. The full list is in
+through. So do record servers that collude, and an attacker who stole the
+author's main key. The full list is in
 [docs/DESIGN.md](docs/DESIGN.md#threat-model).
 
 ## Try it

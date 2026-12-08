@@ -265,5 +265,6 @@ src/node.ts       log node + gossip               src/client.ts    verifying cli
 src/publisher.ts  publisher side                  src/sandbox.ts   bubblewrap
 src/cli.ts        the dcurl CLI                   INSTALL.md       how Bend2 was installed
 src/lcurl.ts      lcurl client, moderators        src/witness.ts   guarded fetching for witnesses
-src/lint.ts       ShellCheck gate                 src/lcurl_cli.ts  the lcurl CLI                   bin/dcurl, bin/lcurl  wrappers to put on PATH
+src/lcurl_cli.ts  the lcurl CLI                   bin/dcurl, bin/lcurl  wrappers to put on PATH
+src/lint.ts       ShellCheck gate
 ```

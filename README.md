@@ -109,7 +109,7 @@ copy of it. `laws/LAWS.bend` states the laws and `laws/PROOF.bend` proves them.
 
 | Law | Kind | Status |
 |---|---|---|
-| `verify_before_exec`: the core says Run exactly when all ten checks passed | about running code | proven |
+| `verify_before_exec`: the core says Run exactly when all eleven checks passed | about running code | proven |
 | `no_rollback`: a version passes only if it is ≥ the pinned one | about running code | proven |
 | `pin_monotone`: the pin never decreases, for any sequence of offers | about running code | proven |
 | `revoked_forever`: after `Revoke k`, no later history makes `k` active | about running code | proven |
@@ -121,9 +121,10 @@ copy of it. `laws/LAWS.bend` states the laws and `laws/PROOF.bend` proves them.
 | `lcurl_exec_witnessed`: lcurl runs exactly when every witness saw your bytes, there are at least `quorum` of them, they are provably logged, and no trusted moderator flagged the bytes | about running code | proven |
 | `agree_means_same`: "agree" means every witness hash equals yours, not just most of them | about running code | proven |
 | `flag_blocks`: a trusted flag always blocks | about running code | proven |
-| `trusted_flag_blocks`: no number of other marks, before or after it, outweighs a trusted moderator's malicious mark | about running code | proven |
+| `trusted_flag_blocks`: no number of other moderators' marks, before or after it, outweighs a trusted moderator's current malicious verdict | about running code | proven |
+| `window_bound`: a rate-limit window never admits more than its budget | about running code | proven |
 
-`./run.sh laws` prints **ALL PROOFS CHECK** twice for all 13 laws: once from
+`./run.sh laws` prints **ALL PROOFS CHECK** twice for all 14 laws: once from
 Bend2's checker, and once from `--verdict`, which rechecks the proofs with
 BendTT, Bend's small kernel that comes with a Lean proof of soundness. The
 kernel was built locally with Lean 4.34.0 (see INSTALL.md). In between, it
@@ -188,7 +189,8 @@ attack.
   signed and logged.
 - Prefer dcurl when the publisher offers it.
 
-**Moderators.** Anyone can be a moderator: a key that logs `verdict` marks
+**Moderators** (dcurl uses the same ones, as its 11th check, `clean`).
+Anyone can be a moderator: a key that logs `verdict` marks
 (`lcurl mark <sha256> malicious|clean`). Marks are permanent log entries, so a
 moderator's whole track record is public.
 - You choose whose marks count with `lcurl mod trust <key>`.
@@ -196,8 +198,11 @@ moderator's whole track record is public.
   moderator's reputation is the sum of the latest ratings given to it by
   moderators you already trust, and self-ratings don't count. With
   `--min-reputation N`, moderators at or above N count too.
-- A trusted moderator's malicious mark always blocks, by law: later "clean"
-  marks cannot undo it. If you disagree with a moderator, stop trusting it.
+- Only each moderator's latest verdict counts. A moderator corrects a
+  mistake by logging a new verdict, and the old one stays in the log.
+- A trusted moderator's current malicious verdict always blocks, by law,
+  whatever other moderators say. If you disagree with a moderator, stop
+  trusting it.
 
 **Not a DDoS cannon.**
 - A node only fetches a URL that the same host tells users to pipe into a
@@ -231,6 +236,62 @@ script passes it clean. That's why it sits outside the proven core. It can
 only add a refusal after the core says Run, never turn a refusal into a run,
 so none of the laws change. It is tested, not proven.
 Install it from Ubuntu's signed archive with `sudo apt install shellcheck`.
+
+## Abuse and failure
+
+What dcurl and lcurl do so that the network is neither a weapon nor a
+free-for-all. The limits are defaults; `dcurl node` takes flags for them.
+
+| Abuse | Mitigation |
+|---|---|
+| Using the nodes as free file hosting (illegal content, warez) | A blob is served only after a logged publish or witness names it, and only as a download (`attachment`, `nosniff`, CSP `sandbox`), never as a web page. Uploads nobody publishes are deleted after 1 hour. lcurl evidence is deleted after 90 days unless a moderator marked it. |
+| Hiding data in log entries | Entries are capped at 8 KB, free-text fields at 500 to 1000 characters, and envelopes reject unknown fields. |
+| Illegal content that did get published | `dcurl takedown <sha256>`: the operator deletes the bytes from its mirror and logs a signed takedown entry. The node then refuses to store, serve or re-publish those bytes, including after a restart. The hash and the history stay, so removal is public, not silent. Each operator decides for its own mirror. |
+| Filling a node's disk | 16 MB per blob, 512 MB per publisher, 10 GB per node. |
+| Spam identities, verdicts and ratings (Sybil) | Proof of work: 20 bits, about a second of CPU, for every new publisher, verdict and rating. Reputation counts only ratings from moderators you already trust, so a crowd of fake raters adds nothing. |
+| Flooding a node | Per client address, per minute: 1200 reads, 60 writes, 20 witness requests, 512 MB of blobs. Header and request timeouts, a connection cap, and size checks before a body is read. Merkle proofs use cached subtrees, so a request costs O(log² n) hashes, not a rehash of the log. |
+| Replaying tree heads to make a node hammer its peers | Each pair of heads is compared once. |
+| Using our nodes to DDoS someone else (lcurl) | A node fetches only URLs the same host tells users to pipe into a shell. Limits: once a minute per URL, 30 an hour per host, 600 an hour per node, 8 at a time. Redirects must stay on the same host. A host that did not endorse a URL is not asked again for 10 minutes, and its endorsement page is fetched at most once per 5 minutes. Private, loopback and link-local addresses are refused at every DNS answer and redirect. |
+| A hostile log or mirror sending endless data | The client reads at most 64 MB of JSON, and at most the event's declared size for a blob. |
+| A script that fetches itself forever | Nested calls carry `DCURL_DEPTH`; past 8 levels they are refused. |
+| A moderator's mistake | Moderators can change a verdict. Only their latest one counts; earlier ones stay in the log as history. On a tie, malicious wins. |
+
+The rate-limit decision is the Bend core's `admit`, and the law
+`window_bound` proves that no window admits more than its budget. Every
+other item in this table is tested (`test/abuse.test.ts`), not proven.
+
+**Not mitigated:**
+- An attacker with many IP addresses gets many per-address budgets.
+  Behind a reverse proxy, every client looks like one address; put
+  per-client limits in the proxy.
+- Proof of work slows spam; it does not stop a well-funded spammer.
+- A takedown is per operator. Bytes one operator removes may still be
+  served by another.
+
+## Nested curl | sh, rewritten
+
+A script that itself runs `curl ... | sh` would undo all of this. So every
+script dcurl and lcurl hand out is rewritten first, and every download it
+pipes into a shell goes through lcurl. This covers:
+- `curl | sh` and `wget -qO- | bash`, with or without `sudo`;
+- `sh -c "$(curl ...)"`;
+- `bash <(curl ...)`, `source <(...)` and `. <(...)`;
+- `eval "$(curl ...)"`.
+
+Each nested lcurl rewrites what it hands out too, so this applies at every
+level, up to depth 8. `--no-rewrite` turns it off.
+
+With `run --net`, the sandbox gets a read-only dcurl and a throwaway copy
+of your trust settings for the nested calls. Without `--net` the nested
+calls simply fail, so nothing runs unverified.
+
+`lcurl rewrite <file-or-dir>` shows the same rewrite for your own files:
+- shell scripts;
+- Dockerfiles and Makefiles;
+- CI YAML.
+
+Add `--write` to apply it. Downloads saved to a file and run later
+(`curl -o x.sh && sh x.sh`) are not recognised.
 
 ## Threat model
 
@@ -285,5 +346,7 @@ src/publisher.ts  publisher side                  src/sandbox.ts   bubblewrap
 src/cli.ts        the dcurl CLI                   INSTALL.md       how Bend2 was installed
 src/lcurl.ts      lcurl client, moderators        src/witness.ts   guarded fetching for witnesses
 src/lcurl_cli.ts  the lcurl CLI                   bin/dcurl, bin/lcurl  wrappers to put on PATH
-src/lint.ts       ShellCheck gate
+src/lint.ts       ShellCheck gate                 src/rewrite.ts   nested curl | sh to lcurl
+src/moderation.ts moderators, reputation          src/limits.ts    rate limits (Bend admit)
+src/pow.ts        proof of work
 ```

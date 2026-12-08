@@ -324,7 +324,7 @@ def occ_sub_r(+a: Spec.H, +b: Spec.H, +t: Spec.H, o: Spec.Occurs(Spec.HNode{a, b
 # Laws
 # ----
 
-def Laws.verify_before_exec(sig, incl, quorum, trusted, key, hash, fresh, lock, ver):
+def Laws.verify_before_exec(sig, incl, quorum, trusted, key, hash, fresh, lock, ver, live):
   match sig:
     case False{}:
       {==}
@@ -361,7 +361,26 @@ def Laws.verify_before_exec(sig, incl, quorum, trusted, key, hash, fresh, lock, 
                                     case False{}:
                                       {==}
                                     case True{}:
-                                      {==}
+                                      match live:
+                                        case False{}:
+                                          {==}
+                                        case True{}:
+                                          {==}
+
+# ev is a member of any list that has it somewhere in the middle
+def mem_mid(+before: List<&2, Nat>, +ev: Nat, -after: List<&2, Nat>)
+  -> {Core.mem(ev, List.append(&2, Nat, before, ev <> after)) == True{} : Bool}:
+  match before:
+    case Nil{}:
+      %Equal.sym(Bool, Core.nat_eq(ev, ev), True{}, eq_refl(ev)) : {Bool.or(_, Core.mem(ev, after)) == True{} : Bool}
+      {==}
+    case h <> t:
+      %Equal.sym(Bool, Core.mem(ev, List.append(&2, Nat, t, ev <> after)), True{}, mem_mid(t, ev, after)) : {Bool.or(Core.nat_eq(ev, h), _) == True{} : Bool}
+      or_true(Core.nat_eq(ev, h))
+
+def Laws.withdrawn_forever(before, ev, after):
+  %Equal.sym(Bool, Core.mem(ev, List.append(&2, Nat, before, ev <> after)), True{}, mem_mid(before, ev, after)) : {Bool.not(_) == False{} : Bool}
+  {==}
 
 def Laws.no_rollback(p, o, ok):
   match p o:

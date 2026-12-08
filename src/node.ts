@@ -30,6 +30,7 @@ export class LogNode {
   witnessed = new Map<string, number[]>(); // url -> witness entries
   judged = new Map<string, number[]>(); // content hash -> verdict entries
   rated = new Map<string, number[]>(); // moderator -> rating entries
+  withdrawn = new Map<string, number[]>(); // name -> withdraw entries
   desk: WitnessDesk;
   peers: Peer[];
   seen = new Map<string, STH[]>(); // signed heads of every known log, ours included
@@ -62,6 +63,7 @@ export class LogNode {
       : b.kind === "key" ? [this.publishers, b.publisher]
       : b.kind === "witness" ? [this.witnessed, b.url]
       : b.kind === "verdict" ? [this.judged, b.content]
+      : b.kind === "withdraw" ? [this.withdrawn, b.name]
       : [this.rated, b.moderator];
     if (!map.has(k)) map.set(k, []);
     map.get(k)!.push(i);
@@ -81,6 +83,17 @@ export class LogNode {
       // a witness from this node or a known peer: the network keeps every
       // node's testimony, not just its own
       if (b.signer !== this.key.pub && !this.peers.some((p) => p.key === b.signer)) return "witness from an unknown node";
+      if (this.entries.some((x) => x.sig === e.sig)) return "already logged";
+      return null;
+    }
+    if (b.kind === "withdraw") {
+      const hist = (this.publishers.get(b.publisher) ?? []).map((i) => this.entries[i]);
+      if (hist.length === 0) return "unknown publisher";
+      const ks = replayKeys(b.publisher, hist);
+      const sid = ks.ids.get(b.signer);
+      if (sid === undefined || !Core.keyActive(ks.ops, sid)) return "signer key is not active";
+      const rel = (this.names.get(b.name) ?? []).map((i) => this.entries[i]).find((x) => entryHash(x) === b.event);
+      if (!rel || (rel.body as PublishBody).publisher !== b.publisher) return "no such release of this publisher";
       if (this.entries.some((x) => x.sig === e.sig)) return "already logged";
       return null;
     }

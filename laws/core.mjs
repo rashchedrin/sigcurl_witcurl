@@ -181,8 +181,8 @@ function $gate(_ok_0, _code_0, _rest_0) {
   }
 }
 
-function $decide(_sig_0, _incl_0, _quorum_0, _trusted_0, _key_0, _hash_0, _fresh_0, _lock_0, _ver_0) {
-  return $gate(_sig_0, 1, $$gate(_incl_0, 2, $$gate(_quorum_0, 3, $$gate(_trusted_0, 4, $$gate(_key_0, 5, $$gate(_hash_0, 6, $$gate(_fresh_0, 7, $$gate(_lock_0, 8, $$gate(_ver_0, 9, {$: "Run"})))))))));
+function $decide(_sig_0, _incl_0, _quorum_0, _trusted_0, _key_0, _hash_0, _fresh_0, _lock_0, _ver_0, _live_0) {
+  return $gate(_sig_0, 1, $$gate(_incl_0, 2, $$gate(_quorum_0, 3, $$gate(_trusted_0, 4, $$gate(_key_0, 5, $$gate(_hash_0, 6, $$gate(_fresh_0, 7, $$gate(_lock_0, 8, $$gate(_ver_0, 9, $$gate(_live_0, 10, {$: "Run"}))))))))));
 }
 
 function $version_ok($0, $1) {
@@ -394,6 +394,10 @@ function $flagged(_marks_0, _trusted_0) {
   }
 }
 
+function $release_live(_withdrawn_0, _ev_0) {
+  return $Bool_not($$mem(_ev_0, _withdrawn_0));
+}
+
 function $Bool_and(_a_0, _b_0) {
   if (!_a_0) {
     return false;
@@ -411,6 +415,14 @@ function $List_length(_xs_0) {
   }
 }
 
+function $Bool_not(_b_0) {
+  if (!_b_0) {
+    return true;
+  } else {
+    return false;
+  }
+}
+
 const $$gate = $gate;
 const $$pin_next = $pin_next;
 const $$nat_eq = $nat_eq;
@@ -424,7 +436,7 @@ const $$version_ok = $version_ok;
 const $$mark_hits = $mark_hits;
 const $$flagged = $flagged;export default {
   "gate": run_lib((a0,a1,a2) => run_loop($gate(a0,nat_in(a1),a2)), 3),
-  "decide": run_lib((a0,a1,a2,a3,a4,a5,a6,a7,a8) => run_loop($decide(a0,a1,a2,a3,a4,a5,a6,a7,a8)), 9),
+  "decide": run_lib((a0,a1,a2,a3,a4,a5,a6,a7,a8,a9) => run_loop($decide(a0,a1,a2,a3,a4,a5,a6,a7,a8,a9)), 10),
   "version_ok": run_lib((a0,a1) => run_loop($version_ok(nat_in(a0),nat_in(a1))), 2),
   "pin_next": run_lib((a0,a1) => run_loop($pin_next(nat_in(a0),nat_in(a1))), 2),
   "pin_all": run_lib((a0,a1) => run_loop($pin_all(a0,nat_in(a1))), 2),
@@ -442,4 +454,5 @@ const $$flagged = $flagged;export default {
   "lcurl_decide": run_lib((a0,a1,a2,a3,a4) => run_loop($lcurl_decide(nat_in(a0),a1,nat_in(a2),a3,a4)), 5),
   "mark_hits": run_lib((a0,a1) => run_loop($mark_hits(a0,a1)), 2),
   "flagged": run_lib((a0,a1) => run_loop($flagged(a0,a1)), 2),
+  "release_live": run_lib((a0,a1) => run_loop($release_live(a0,nat_in(a1))), 2),
 };

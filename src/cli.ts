@@ -40,6 +40,8 @@ Publisher:
   dcurl genesis --root <root.json>       create the publisher identity
   dcurl key add|revoke|rotate <pubkey> --root <root.json>
   dcurl publish <file> --name <n> --version <v> --key <signer.json> --publisher <id>
+  dcurl withdraw <name>@<v> --key <signer.json> --publisher <id> [--reason text]
+                                         withdraw one release, for good
 
 Log node:
   dcurl node --dir <dir> --port <p> [--host 127.0.0.1] [--peer <url>=<pubkey>]... [--gossip-ms 10000]
@@ -224,6 +226,13 @@ export async function main(argv: string[]): Promise<number> {
       const e = await Pub.publish(home.config(), need(a, "publisher"), loadKey(need(a, "key")), need(a, "name"), Number(need(a, "version")), fs.readFileSync(file));
       const b = e.body as PublishBody;
       console.log(`published ${b.name}@${b.version} sha256 ${b.content}`);
+      return 0;
+    }
+    case "withdraw": {
+      const t = target(a.pos[1]);
+      if (t.version === undefined) throw new Error("dcurl withdraw <name>@<version>");
+      const ev = await Pub.withdraw(home.config(), need(a, "publisher"), loadKey(need(a, "key")), t.name, t.version, flag(a, "reason") ?? "");
+      console.log(`withdrew ${t.name}@${t.version} (event ${ev})`);
       return 0;
     }
     case "node": {

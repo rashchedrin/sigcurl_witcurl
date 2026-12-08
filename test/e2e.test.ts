@@ -210,3 +210,25 @@ test("namespaced names and sha256 pins resolve", async () => {
   const latest = await resolve(home(), "acme/install");
   assert.equal((latest.event!.body as PublishBody).version, 2);
 });
+
+test("a publisher can withdraw one release for good", async () => {
+  await Pub.publish(cfg, publisher, signer, "wd", 1, SCRIPT_V1);
+  await Pub.publish(cfg, publisher, signer, "wd", 2, SCRIPT_V2);
+  const r0 = await resolve(home(), "wd");
+  const lock: Lock = { packages: { wd: { publisher, version: 2, content: sha256hex(SCRIPT_V2), event: r0.hash! } } };
+  await Pub.withdraw(cfg, publisher, signer, "wd", 2, "broken installer");
+  // latest skips it
+  const r = await resolve(home(), "wd");
+  assert.equal(r.verdict.run, true, r.notes.join("\n"));
+  assert.equal((r.event!.body as PublishBody).version, 1);
+  // asking for it by version is refused
+  const r2 = await resolve(home(), "wd", { version: 2 });
+  assert.equal(r2.verdict.run === false && r2.verdict.code, 10);
+  // pinned at the withdrawn v2: v1 is still a rollback, so nothing runs
+  const r3 = await resolve(home(), "wd", { lock });
+  assert.equal(r3.verdict.run === false && r3.verdict.code, 9);
+  // nobody else can withdraw it, and a withdrawal needs a real release
+  const thief = generateKey();
+  await assert.rejects(Pub.withdraw(cfg, publisher, thief, "wd", 1, "x"), /not active/);
+  await assert.rejects(Pub.withdraw(cfg, publisher, signer, "wd", 7, "x"), /no release/);
+});

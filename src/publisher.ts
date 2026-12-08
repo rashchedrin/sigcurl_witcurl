@@ -2,7 +2,7 @@
 // configured log. A release counts once a quorum of logs has logged it.
 
 import { keyId, sha256hex, type KeyPair } from "./crypto.ts";
-import { entryHash, seal, type Body, type Envelope, type KeyBody, type PublishBody } from "./events.ts";
+import { entryHash, seal, type Body, type Envelope, type KeyBody, type PublishBody, type WithdrawBody } from "./events.ts";
 import type { Config, LogConf } from "./client.ts";
 
 async function getJson<T>(url: string): Promise<T> {
@@ -79,4 +79,13 @@ export async function publish(cfg: Config, publisher: string, signer: KeyPair, n
   const e = seal(body as Body, signer.priv);
   await submitAll(cfg, e);
   return e;
+}
+
+// withdraws one release: clients stop running it, and "latest" skips it
+export async function withdraw(cfg: Config, publisher: string, signer: KeyPair, name: string, version: number, reason: string): Promise<string> {
+  const rel = (await longest(cfg, `name/${encodeURIComponent(name)}`)).find((e) => (e.body as PublishBody).version === version);
+  if (!rel) throw new Error(`no release ${name}@${version} in the logs`);
+  const body: WithdrawBody = { kind: "withdraw", publisher, name, event: entryHash(rel), reason, signer: signer.pub, time: Date.now() };
+  await submitAll(cfg, seal(body, signer.priv));
+  return body.event;
 }

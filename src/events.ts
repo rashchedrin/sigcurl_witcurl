@@ -60,7 +60,19 @@ export type RatingBody = {
   time: number;
 };
 
-export type Body = PublishBody | KeyBody | WitnessBody | VerdictBody | RatingBody;
+// a publisher withdrawing one of its releases: logged, permanent, and
+// signed by a key that is active when the client checks
+export type WithdrawBody = {
+  kind: "withdraw";
+  publisher: string;
+  name: string;
+  event: string; // hash of the publish event withdrawn
+  reason: string;
+  signer: string;
+  time: number;
+};
+
+export type Body = PublishBody | KeyBody | WitnessBody | VerdictBody | RatingBody | WithdrawBody;
 export type Envelope = { body: Body; sig: string };
 
 // "service/file": an optional namespace, then a name
@@ -104,6 +116,12 @@ export function shapeError(e: unknown): string | null {
     if (!["genesis", "add", "revoke", "rotate"].includes(b.op)) return "bad op";
     if (!nat(b.seq) || !isHex(b.key, 32) || !isHex(b.signer, 32) || !isHex(b.publisher, 32)) return "bad key event";
     if (!hashOrNull(b.prev) || !nat(b.time)) return "bad key event";
+    return null;
+  }
+  if (b.kind === "withdraw") {
+    if (keys !== "event,kind,name,publisher,reason,signer,time") return "bad withdraw fields";
+    if (typeof b.name !== "string" || !NAME_RE.test(b.name) || !isHex(b.event, 32) || !isHex(b.publisher, 32)) return "bad withdraw";
+    if (typeof b.reason !== "string" || b.reason.length > 500 || !isHex(b.signer, 32) || !nat(b.time)) return "bad withdraw";
     return null;
   }
   if (b.kind === "witness") {

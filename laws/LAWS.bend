@@ -16,7 +16,8 @@ import ./SPEC.bend as Spec
 
 # LAW: the core answers Run exactly when every check passed: signature,
 # log inclusion, quorum of logs, trusted publisher, active key, content
-# hash, fresh and consistent log views, lockfile, no rollback
+# hash, fresh and consistent log views, lockfile, no rollback, and the
+# release not withdrawn by its publisher
 law verify_before_exec:
   for sig: Bool
   for incl: Bool
@@ -27,10 +28,22 @@ law verify_before_exec:
   for fresh: Bool
   for lock: Bool
   for ver: Bool
-  {Spec.is_run(Core.decide(sig, incl, quorum, trusted, key, hash, fresh, lock, ver))
+  for live: Bool
+  {Spec.is_run(Core.decide(sig, incl, quorum, trusted, key, hash, fresh, lock, ver, live))
     == Bool.and(sig, Bool.and(incl, Bool.and(quorum, Bool.and(trusted,
-       Bool.and(key, Bool.and(hash, Bool.and(fresh, Bool.and(lock, ver))))))))
+       Bool.and(key, Bool.and(hash, Bool.and(fresh, Bool.and(lock, Bool.and(ver, live)))))))))
     : Bool}
+
+# Withdrawal is forever (runs)
+# ----------------------------
+
+# LAW: a release withdrawn anywhere in the history is never live, however
+# many other withdrawals come before or after
+law withdrawn_forever:
+  for +before: List<&2, Nat>
+  for +ev: Nat
+  for +after: List<&2, Nat>
+  {Core.release_live(List.append(&2, Nat, before, ev <> after), ev) == False{} : Bool}
 
 # No rollback (runs)
 # ------------------

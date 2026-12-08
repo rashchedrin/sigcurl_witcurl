@@ -17,6 +17,7 @@ export type Checks = {
   fresh: boolean; // log heads are fresh, consistent, and not equivocating
   lock: boolean; // the lockfile's pin, if any, agrees
   ver: boolean; // the version is not older than the pinned one
+  live: boolean; // the publisher has not withdrawn this release
 };
 
 export const REASONS: Record<number, string> = {
@@ -29,6 +30,7 @@ export const REASONS: Record<number, string> = {
   7: "stale, inconsistent or equivocating log",
   8: "does not match the lockfile",
   9: "rollback: older than the pinned version",
+  10: "withdrawn by its publisher",
 };
 
 export type Verdict = { run: true } | { run: false; code: number; reason: string };
@@ -38,7 +40,7 @@ type BendVal = { $: string; [k: string]: unknown };
 const C = Core as unknown as Record<string, (...a: unknown[]) => unknown>;
 
 export function decide(c: Checks): Verdict {
-  const v = C.decide(c.sig, c.incl, c.quorum, c.trusted, c.key, c.hash, c.fresh, c.lock, c.ver) as BendVal;
+  const v = C.decide(c.sig, c.incl, c.quorum, c.trusted, c.key, c.hash, c.fresh, c.lock, c.ver, c.live) as BendVal;
   if (v.$ === "Run") return { run: true };
   const code = Number(v.code);
   return { run: false, code, reason: REASONS[code] ?? `refused (${code})` };
@@ -46,6 +48,11 @@ export function decide(c: Checks): Verdict {
 
 export function versionOk(pinned: number, offered: number): boolean {
   return C.version_ok(pinned, offered) as boolean;
+}
+
+// ev and withdrawn are ids of release events: equal ids, equal events
+export function releaseLive(withdrawn: number[], ev: number): boolean {
+  return C.release_live(list(withdrawn), ev) as boolean;
 }
 
 function list(xs: unknown[]): unknown {

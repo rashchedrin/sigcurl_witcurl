@@ -7,10 +7,10 @@ import assert from "node:assert/strict";
 import * as Core from "../src/core.ts";
 import type { KeyOp } from "../src/events.ts";
 
-const NAMES = ["sig", "incl", "quorum", "trusted", "key", "hash", "fresh", "lock", "ver"] as const;
+const NAMES = ["sig", "incl", "quorum", "trusted", "key", "hash", "fresh", "lock", "ver", "live"] as const;
 
-test("decide runs exactly when all nine checks pass, else names the first failure", () => {
-  for (let m = 0; m < 512; m++) {
+test("decide runs exactly when all ten checks pass, else names the first failure", () => {
+  for (let m = 0; m < 1024; m++) {
     const c = Object.fromEntries(NAMES.map((k, i) => [k, ((m >> i) & 1) === 1])) as Core.Checks;
     const v = Core.decide(c);
     const first = NAMES.findIndex((k) => !c[k]);
@@ -59,5 +59,12 @@ test("flagged: any malicious mark by a trusted moderator, nothing else", () => {
     const trusted = Array.from({ length: rnd(4) }, () => rnd(5));
     const expect = marks.some((m) => m.malicious && trusted.includes(m.moderator));
     assert.equal(Core.flagged(marks, trusted), expect);
+  }
+});
+
+test("release_live is false exactly for withdrawn ids", () => {
+  for (let n = 0; n < 200; n++) {
+    const ws = Array.from({ length: n % 6 }, (_, i) => (i * 7 + n) % 9);
+    for (let ev = 0; ev < 9; ev++) assert.equal(Core.releaseLive(ws, ev), !ws.includes(ev));
   }
 });

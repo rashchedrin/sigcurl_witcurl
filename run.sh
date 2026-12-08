@@ -2,6 +2,7 @@
 # dcurl in one command.
 #   ./run.sh <dcurl args>     the CLI (./run.sh help)
 #   ./run.sh lcurl <args>     lcurl, the witnessed curl | sh (./run.sh lcurl help)
+#   ./run.sh doctor           check that every dependency is installed
 #   ./run.sh test             the test suite
 #   ./run.sh laws             check every law, with Bend's proven kernel too
 #   ./run.sh build-core       compile laws/core.bend to laws/core.mjs
@@ -23,6 +24,17 @@ bend() {
 
 need node "Node.js 24+ runs dcurl"
 case "${1:-}" in
+  doctor)
+    # name, needed for, install hint
+    ok=0
+    check() { if command -v "$1" >/dev/null 2>&1; then printf '  ok       %-11s %s\n' "$1" "$2"; else printf '  MISSING  %-11s %s  (%s)\n' "$1" "$2" "$3"; [ "$4" = required ] && ok=1; fi; return 0; }
+    check node       "runs dcurl and lcurl"            "sudo apt install nodejs (24+)" required
+    check bwrap      "the sandbox"                     "sudo apt install bubblewrap" required
+    check shellcheck "--lint (warn by default)"        "sudo apt install shellcheck" optional
+    [ -x "$BUN" ] && echo "  ok       bun         Bend2 (./run.sh laws, build-core)" || echo "  MISSING  bun         Bend2 (see INSTALL.md)"
+    [ -d "$LEAN_BIN" ] && echo "  ok       lean        --verdict (./run.sh laws)" || echo "  MISSING  lean        --verdict (see INSTALL.md)"
+    exit $ok
+    ;;
   test)
     cd "$DIR"
     need bwrap "bubblewrap is dcurl's sandbox"

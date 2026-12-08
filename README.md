@@ -11,6 +11,19 @@ independently run, append-only Merkle logs. Anyone can check them, and nobody
 has to agree on consensus. The core object is the **publication event**: a
 signed statement that `name@version` is the blob with this sha256.
 
+## Requirements
+
+| Tool | For | Install |
+|---|---|---|
+| Node.js 24+ | dcurl and lcurl themselves (no npm packages) | `sudo apt install nodejs` |
+| bubblewrap | the sandbox, and sandboxing ShellCheck | `sudo apt install bubblewrap` |
+| ShellCheck | `--lint` (optional; `--lint strict` requires it) | `sudo apt install shellcheck` |
+| Bun 1.4.5 + Bend2 | checking laws, rebuilding `core.mjs` (developers only) | see INSTALL.md |
+| Lean 4.34.0 | `--verdict` (developers only) | see INSTALL.md |
+
+`./run.sh doctor` checks them all. Everything comes from Ubuntu's signed
+archive or from pinned, hash-checked releases, with no `curl | sh` anywhere.
+
 ## Run
 
 ```bash
@@ -70,6 +83,11 @@ A quick tour, on one machine:
   - a different publisher;
   - the same version with other bytes;
   - any version older than the pinned one (no rollback).
+- **Withdrawing a release.** `dcurl withdraw name@v` logs a signed
+  withdrawal, which must come from a key that is still active. A withdrawn
+  release never runs again: `latest` skips it, and asking for it by version
+  is refused. One honest log carrying the withdrawal is enough. Revoking a
+  key is the bigger hammer: it cancels every release that key signed.
 - **Refuse by default.** A publisher must be in your trust store or your
   lockfile before anything runs.
 - **Sandbox.** The script runs under bubblewrap. By default it gets:
@@ -91,10 +109,11 @@ copy of it. `laws/LAWS.bend` states the laws and `laws/PROOF.bend` proves them.
 
 | Law | Kind | Status |
 |---|---|---|
-| `verify_before_exec`: the core says Run exactly when all nine checks passed | about running code | proven |
+| `verify_before_exec`: the core says Run exactly when all ten checks passed | about running code | proven |
 | `no_rollback`: a version passes only if it is ≥ the pinned one | about running code | proven |
 | `pin_monotone`: the pin never decreases, for any sequence of offers | about running code | proven |
 | `revoked_forever`: after `Revoke k`, no later history makes `k` active | about running code | proven |
+| `withdrawn_forever`: a withdrawn release is never live, whatever else is withdrawn | about running code | proven |
 | `append_only`: appending keeps the old log as a prefix | model (lists) | proven |
 | `prefix_trans`: verified log views chain, so keeping only the latest is enough | model | proven |
 | `inclusion_sound`: if an audit path climbs from `h` to the root, `h` is in the tree | model (symbolic hashes) | proven |
@@ -104,7 +123,7 @@ copy of it. `laws/LAWS.bend` states the laws and `laws/PROOF.bend` proves them.
 | `flag_blocks`: a trusted flag always blocks | about running code | proven |
 | `trusted_flag_blocks`: no number of other marks, before or after it, outweighs a trusted moderator's malicious mark | about running code | proven |
 
-`./run.sh laws` prints **ALL PROOFS CHECK** twice for all 12 laws: once from
+`./run.sh laws` prints **ALL PROOFS CHECK** twice for all 13 laws: once from
 Bend2's checker, and once from `--verdict`, which rechecks the proofs with
 BendTT, Bend's small kernel that comes with a Lean proof of soundness. The
 kernel was built locally with Lean 4.34.0 (see INSTALL.md). In between, it

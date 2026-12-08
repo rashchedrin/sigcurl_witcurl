@@ -25,12 +25,12 @@ def gate(ok: Bool, code: Nat, rest: Verdict) -> Verdict:
       Refuse{code}
 
 # the codes: 1 sig, 2 incl, 3 quorum, 4 trusted, 5 key, 6 hash, 7 fresh,
-# 8 lock, 9 ver (see src/core.ts for their meaning)
+# 8 lock, 9 ver, 10 live (see src/core.ts for their meaning)
 def decide(sig: Bool, incl: Bool, quorum: Bool, trusted: Bool, key: Bool,
-  hash: Bool, fresh: Bool, lock: Bool, ver: Bool) -> Verdict:
+  hash: Bool, fresh: Bool, lock: Bool, ver: Bool, live: Bool) -> Verdict:
   gate(sig, 1n, gate(incl, 2n, gate(quorum, 3n, gate(trusted, 4n,
     gate(key, 5n, gate(hash, 6n, gate(fresh, 7n, gate(lock, 8n,
-    gate(ver, 9n, Run{})))))))))
+    gate(ver, 9n, gate(live, 10n, Run{}))))))))))
 
 # Versions
 # --------
@@ -200,3 +200,12 @@ def flagged(marks: List<&2, Mark>, +trusted: List<&2, Nat>) -> Bool:
       False{}
     case m <> rest:
       Bool.or(mark_hits(m, trusted), flagged(rest, trusted))
+
+# Withdrawals
+# -----------
+# A publisher may withdraw one release by a signed, logged event. The
+# shell names release events by small Nat ids; withdrawn lists the ids of
+# every withdrawn release it found in the logs.
+
+def release_live(+withdrawn: List<&2, Nat>, +ev: Nat) -> Bool:
+  Bool.not(mem(ev, withdrawn))

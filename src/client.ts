@@ -11,7 +11,7 @@ import * as path from "node:path";
 
 import { keyId, sha256hex } from "./crypto.ts";
 import * as Core from "./core.ts";
-import { entryBytes, entryHash, replayKeys, shapeError, sigOk, sthOk, type Envelope, type PublishBody, type STH } from "./events.ts";
+import { entryBytes, entryHash, replayKeys, shapeError, sigOk, sthOk, type Envelope, type PublishBody, type STH, type WithdrawBody } from "./events.ts";
 import * as M from "./merkle.ts";
 
 export type LogConf = { url: string; key: string };
@@ -191,6 +191,28 @@ export function releases(v: View, name: string): { e: Envelope; index: number }[
   return out;
 }
 
+// the release events of name that its publisher validly withdrew in this
+// view: signed by a key active in the publisher's key history now
+export function withdrawals(v: View, name: string): Set<string> {
+  const out = new Set<string>();
+  const owner = releases(v, name)[0]?.e.body as PublishBody | undefined;
+  if (!owner) return out;
+  const live = new Set(releases(v, name).map((r) => entryHash(r.e)));
+  let ks: ReturnType<typeof replayKeys> | null = null;
+  try {
+    ks = replayKeys(owner.publisher, keyEvents(v, owner.publisher));
+  } catch {
+    return out;
+  }
+  for (const e of v.entries) {
+    const b = e.body as WithdrawBody;
+    if (b.kind !== "withdraw" || b.name !== name || b.publisher !== owner.publisher || !live.has(b.event) || !sigOk(e)) continue;
+    const id = ks.ids.get(b.signer);
+    if (id !== undefined && Core.keyActive(ks.ops, id)) out.add(b.event);
+  }
+  return out;
+}
+
 export function keyEvents(v: View, publisher: string): Envelope[] {
   return v.entries.filter((e) => e.body.kind === "key" && e.body.publisher === publisher);
 }
@@ -213,7 +235,8 @@ export type ResolveOpts = { version?: number; content?: string; lock?: Lock; now
 export async function resolve(home: Home, name: string, opts: ResolveOpts = {}): Promise<Resolution> {
   const cfg = home.config();
   const notes: string[] = [];
-  const checks: Core.Checks = { sig: false, incl: false, quorum: false, trusted: false, key: false, hash: false, fresh: false, lock: false, ver: false };
+  const withdrawnAnywhere = new Set<string>();
+  const checks: Core.Checks = { sig: false, incl: false, quorum: false, trusted: false, key: false, hash: false, fresh: false, lock: false, ver: false, live: false };
   const done = (event?: Envelope, hash?: string, blob?: Buffer): Resolution => ({ name, event, hash, blob, checks, verdict: Core.decide(checks), notes });
   if (cfg.logs.length === 0) {
     notes.push("no logs configured: dcurl log add <url> <key>");
@@ -230,9 +253,13 @@ export async function resolve(home: Home, name: string, opts: ResolveOpts = {}):
   const tally = new Map<string, { e: Envelope; views: { v: View; index: number }[] }>();
   for (const v of good) {
     const rs = releases(v, name);
+    // latest skips withdrawn releases; an explicit version or hash does not,
+    // so asking for a withdrawn one is refused, not silently swapped
+    const gone = withdrawals(v, name);
+    for (const h of gone) withdrawnAnywhere.add(h);
     const pick = opts.content !== undefined
       ? rs.findLast((r) => (r.e.body as PublishBody).content === opts.content)
-      : opts.version === undefined ? rs.at(-1) : rs.find((r) => (r.e.body as PublishBody).version === opts.version);
+      : opts.version === undefined ? rs.findLast((r) => !gone.has(entryHash(r.e))) : rs.find((r) => (r.e.body as PublishBody).version === opts.version);
     if (!pick) continue;
     const h = entryHash(pick.e);
     if (!tally.has(h)) tally.set(h, { e: pick.e, views: [] });
@@ -287,6 +314,11 @@ export async function resolve(home: Home, name: string, opts: ResolveOpts = {}):
   if (!checks.trusted) notes.push(`publisher ${b.publisher} is not trusted: dcurl trust ${b.publisher}`);
   checks.lock = !locked || (locked.publisher === b.publisher && (locked.version !== b.version || (locked.content === b.content && locked.event === hash)));
   checks.ver = Core.versionOk(locked?.version ?? 0, b.version);
+  // one honest log carrying the withdrawal is enough, as with key revocation
+  const evIds = new Map<string, number>([[hash, 0]]);
+  const evId = (h: string) => (evIds.has(h) ? evIds.get(h)! : (evIds.set(h, evIds.size), evIds.size - 1));
+  checks.live = Core.releaseLive([...withdrawnAnywhere].map(evId), 0);
+  if (!checks.live) notes.push(`${name}@${b.version} was withdrawn by its publisher`);
 
   // the bytes, from any log's mirror, by content hash
   let blob: Buffer | undefined;

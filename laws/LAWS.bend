@@ -115,17 +115,18 @@ law leaf_not_node:
 # -----------------------------
 
 # LAW: witcurl runs exactly when every witness saw our bytes, there are at
-# least q of them, their records are provably logged, and no trusted
-# moderator flagged the bytes
+# least q of them, their records are provably logged, no trusted
+# moderator flagged the bytes, and the version has settled
 law witcurl_exec_witnessed:
   for +own: Nat
   for +ws: List<&2, Nat>
   for +q: Nat
   for logged: Bool
   for flagged: Bool
-  {Spec.is_lrun(Core.witcurl_decide(own, ws, q, logged, flagged))
+  for settled: Bool
+  {Spec.is_lrun(Core.witcurl_decide(own, ws, q, logged, flagged, settled))
     == Bool.and(Core.agree(own, ws), Bool.and(Core.version_ok(q, List.length(&2, Nat, ws)),
-       Bool.and(logged, Bool.not(flagged)))) : Bool}
+       Bool.and(logged, Bool.and(Bool.not(flagged), settled)))) : Bool}
 
 # LAW: agreement means every witness's hash is ours, not merely "most"
 law agree_means_same:
@@ -140,7 +141,8 @@ law flag_blocks:
   for +ws: List<&2, Nat>
   for +q: Nat
   for logged: Bool
-  {Spec.is_lrun(Core.witcurl_decide(own, ws, q, logged, True{})) == False{} : Bool}
+  for settled: Bool
+  {Spec.is_lrun(Core.witcurl_decide(own, ws, q, logged, True{}, settled)) == False{} : Bool}
 
 # LAW: a trusted moderator's current malicious verdict is never drowned out
 # by any number of other moderators' marks, before or after it
@@ -161,3 +163,16 @@ law window_bound:
   for +k: Nat
   for +budget: Nat
   Spec.LE(Core.window(k, budget, 0n), budget)
+
+# Updates and swaps (runs)
+# ------------------------
+
+# LAW: a settled version is the only thing any witness saw at the URL from
+# cutoff on: a swap shown for less than T never settles, and neither does
+# the version that comes back right after it
+law settled_quiet:
+  for +obs: List<&2, Core.Obs>
+  for +h: Nat
+  for +cutoff: Nat
+  for e: {Core.settled(obs, h, cutoff) == True{} : Bool}
+  {Core.quiet(obs, h, cutoff) == True{} : Bool}

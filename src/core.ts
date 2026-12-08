@@ -76,13 +76,14 @@ export const WREASONS: Record<number, string> = {
   2: "too few log nodes witnessed this URL",
   3: "the witnesses are not provably logged",
   4: "flagged as malicious by a moderator you trust",
+  5: "this version has not settled yet: it is new, or another version was seen at this URL within the settling time",
 };
 
 export type LVerdict = { run: true } | { run: false; code: number; reason: string };
 
 // own and ws are ids of content hashes: equal ids, equal hashes
-export function witcurlDecide(own: number, ws: number[], quorum: number, logged: boolean, flagged: boolean): LVerdict {
-  const v = C.witcurl_decide(own, list(ws), quorum, logged, flagged) as BendVal;
+export function witcurlDecide(own: number, ws: number[], quorum: number, logged: boolean, flagged: boolean, settled: boolean): LVerdict {
+  const v = C.witcurl_decide(own, list(ws), quorum, logged, flagged, settled) as BendVal;
   if (v.$ === "LRun") return { run: true };
   const code = Number(v.code);
   return { run: false, code, reason: WREASONS[code] ?? `refused (${code})` };
@@ -98,4 +99,16 @@ export function flagged(marks: { moderator: number; malicious: boolean }[], trus
 // one more request fits in a window that already admitted used of budget
 export function admit(used: number, budget: number): boolean {
   return C.admit(used, budget) as boolean;
+}
+
+// the version with id h has settled at cutoff: some observation of it at
+// or before cutoff was followed only by observations of it (law
+// settled_quiet: then nothing else was seen from cutoff on)
+export function settled(obs: { hash: number; time: number }[], h: number, cutoff: number): boolean {
+  // Bend compares Nats in time linear in their size, and settled only ever
+  // compares times, so each time is replaced by its rank among all of them
+  // (cutoff included): same order, same answer, small numbers
+  const ranks = new Map([...new Set([...obs.map((o) => o.time), cutoff])].sort((a, b) => a - b).map((t, i) => [t, i]));
+  const rank = (t: number) => ranks.get(t)!;
+  return C.settled(list(obs.map((o) => ({ $: "Obs", hash: o.hash, time: rank(o.time) }))), h, rank(cutoff)) as boolean;
 }

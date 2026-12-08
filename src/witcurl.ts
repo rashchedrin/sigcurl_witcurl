@@ -34,7 +34,11 @@ export type WitcurlResult = {
   notes: string[];
 };
 
-export type WitcurlOpts = { page?: string; minReputation?: number; now?: number; keep?: boolean };
+export type WitcurlOpts = { page?: string; minReputation?: number; now?: number; keep?: boolean; acceptFresh?: boolean };
+
+export const DEFAULT_SETTLE_S = 3600;
+// an older version still seen up to the settling time after the new one
+// appeared reads as an uneven rollout (CDN caches), not as a revert
 
 async function post<T>(url: string, v: unknown): Promise<T> {
   const r = await fetch(url, { method: "POST", body: JSON.stringify(v), headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(60_000) });
@@ -112,10 +116,68 @@ export async function witcurl(home: Home, url: string, opts: WitcurlOpts = {}): 
   // moderators: marks on these bytes, from anyone; only trusted ones count
   const { marks, flagged: isFlagged } = moderation(home, views.filter((v) => v.ok), own, opts.minReputation);
 
-  const verdict = Core.witcurlDecide(0, ws, cfg.quorum, logged >= cfg.quorum, isFlagged);
+  // updates versus swaps: what every node has seen at this URL, over time
+  const settleMs = (cfg.settle_s ?? DEFAULT_SETTLE_S) * 1000;
+  const obs = history(views.filter((v) => v.ok), url, cfg.logs.map((l) => l.key));
+  const obsIds = obs.map((o) => ({ hash: idOf(o.content), time: o.time }));
+  // the clock at decision time: the witnesses just made count as seen
+  const at = opts.now ?? Date.now();
+  let isSettled = Core.settled(obsIds, 0, at - settleMs);
+  notes.push(...explain(obs, own, at, settleMs));
+  if (!isSettled && opts.acceptFresh) {
+    notes.push("--accept-fresh: running a version that has not settled yet");
+    isSettled = true;
+  }
+
+  const verdict = Core.witcurlDecide(0, ws, cfg.quorum, logged >= cfg.quorum, isFlagged, isSettled);
   return { url, own, body, witnesses, logged, marks, verdict, notes };
 }
 
+
+// Updates and swaps
+// -----------------
+
+export type Seen = { content: string; time: number; node: string };
+
+// every witness of url from the configured nodes, oldest first
+export function history(views: View[], url: string, nodeKeys: string[]): Seen[] {
+  const out: Seen[] = [];
+  const seen = new Set<string>();
+  for (const v of views) {
+    for (const e of v.entries) {
+      const b = e.body as WitnessBody;
+      if (b.kind !== "witness" || b.url !== url || seen.has(e.sig) || !nodeKeys.includes(b.signer) || !sigOk(e)) continue;
+      seen.add(e.sig);
+      out.push({ content: b.content, time: b.time, node: b.signer });
+    }
+  }
+  return out.sort((a, b) => a.time - b.time);
+}
+
+// what the history says about the version we got, in words
+export function explain(obs: Seen[], own: string, now: number, settleMs: number): string[] {
+  const notes: string[] = [];
+  const mins = (ms: number) => `${Math.max(1, Math.round(ms / 60_000))} min`;
+  const mine = obs.filter((o) => o.content === own);
+  const others = obs.filter((o) => o.content !== own);
+  const lastOther = others.at(-1)?.time ?? -Infinity;
+  const anchor = mine.find((o) => o.time > lastOther);
+  if (anchor && now - anchor.time < settleMs) notes.push(`this version is settling: ${mins(settleMs - (now - anchor.time))} left (--accept-fresh to run it now)`);
+  const firstMine = mine[0]?.time ?? now;
+  for (const h of new Set(others.map((o) => o.content))) {
+    const xs = others.filter((o) => o.content === h);
+    const first = xs[0].time;
+    const last = xs.at(-1)!.time;
+    if (first < firstMine && last - firstMine <= settleMs) {
+      notes.push(`update: the previous version ${h.slice(0, 12)} was last seen ${mins(now - last)} ago (an uneven rollout is fine)`);
+    } else if (first < firstMine) {
+      notes.push(`revert or swap: the previous version ${h.slice(0, 12)} was seen again ${mins(last - firstMine)} after this one appeared`);
+    } else {
+      notes.push(`swap: another version ${h.slice(0, 12)} appeared after this one for ${mins(last - first + 1)} and then this one came back; its signed witnesses are in the logs`);
+    }
+  }
+  return notes;
+}
 
 // Proving
 // -------

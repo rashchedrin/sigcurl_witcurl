@@ -46,8 +46,9 @@ test("witcurl_decide runs exactly when all witnesses agree, enough of them, logg
     const q = rnd(5);
     const logged = rnd(2) === 1;
     const flag = rnd(2) === 1;
-    const expect = ws.every((w) => w === 0) && ws.length >= q && logged && !flag;
-    assert.equal(Core.witcurlDecide(0, ws, q, logged, flag).run, expect, JSON.stringify({ ws, q, logged, flag }));
+    const settled = rnd(3) > 0;
+    const expect = ws.every((w) => w === 0) && ws.length >= q && logged && !flag && settled;
+    assert.equal(Core.witcurlDecide(0, ws, q, logged, flag, settled).run, expect, JSON.stringify({ ws, q, logged, flag, settled }));
   }
 });
 
@@ -66,5 +67,19 @@ test("release_live is false exactly for withdrawn ids", () => {
   for (let n = 0; n < 200; n++) {
     const ws = Array.from({ length: n % 6 }, (_, i) => (i * 7 + n) % 9);
     for (let ev = 0; ev < 9; ev++) assert.equal(Core.releaseLive(ws, ev), !ws.includes(ev));
+  }
+});
+
+test("settled matches its definition, and implies nothing else was seen from the cutoff on", () => {
+  let seed = 5;
+  const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n);
+  for (let t = 0; t < 3000; t++) {
+    const obs = Array.from({ length: rnd(7) }, () => ({ hash: rnd(3), time: rnd(20) }));
+    const cutoff = rnd(20);
+    const quietFrom = (since: number) => obs.every((o) => o.time < since || o.hash === 0);
+    const expect = obs.some((o) => o.hash === 0 && o.time <= cutoff && quietFrom(o.time));
+    const got = Core.settled(obs, 0, cutoff);
+    assert.equal(got, expect, JSON.stringify({ obs, cutoff }));
+    if (got) assert.ok(quietFrom(cutoff));
   }
 });

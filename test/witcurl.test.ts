@@ -14,6 +14,7 @@ import { generateKey, keyId, sha256hex } from "../src/crypto.ts";
 import { Home, type Config } from "../src/client.ts";
 import { witcurl, mark, prove, rate, setModerators } from "../src/witcurl.ts";
 import { LogNode } from "../src/node.ts";
+import { seal, type WitnessBody } from "../src/events.ts";
 import { endorses, isPrivate } from "../src/witness.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "witcurl-test-"));
@@ -75,7 +76,7 @@ function home(conf: Partial<Config> = {}): Home {
 before(async () => {
   site = await startSite();
   INNER = `#!/bin/sh\necho inner ran\ncurl -fsSL ${site}/s/third.sh | sh\n`;
-  for (const k of ["plain", "again", "targeted", "liar", "unendorsed", "modded", "rep", "outer", "inner", "third", "self"]) mode.set(k, "none");
+  for (const k of ["plain", "again", "targeted", "liar", "unendorsed", "modded", "rep", "outer", "inner", "third", "self", "upd-a", "upd-b", "upd-c", "upd-d"]) mode.set(k, "none");
   mode.set("targeted", "client");
   mode.set("liar", "first-node");
   for (let i = 0; i < 3; i++) nodes.push(new LogNode(path.join(tmp, `log${i}`), [], { allowPrivate: true, powBits: 8, limitScale: 1000 }));
@@ -86,7 +87,8 @@ before(async () => {
     urls.push(`http://127.0.0.1:${(s.address() as AddressInfo).port}`);
   }
   nodes.forEach((n, i) => (n.peers = nodes.map((m, j) => ({ url: urls[j], key: m.key.pub })).filter((_, j) => j !== i)));
-  cfg = { logs: nodes.map((n, i) => ({ url: urls[i], key: n.key.pub })), quorum: 2, max_age_s: 3600 };
+  // settling is off for the tests that are not about it
+  cfg = { logs: nodes.map((n, i) => ({ url: urls[i], key: n.key.pub })), quorum: 2, max_age_s: 3600, settle_s: 0 };
 });
 
 after(() => {
@@ -249,4 +251,49 @@ test("the user keeps the bytes; prove shows which logs witnessed them", async ()
   const h2 = home();
   await witcurl(h2, `${site}/s/plain.sh`, { keep: false });
   assert.ok(!fs.existsSync(path.join(h2.dir, "evidence")));
+});
+
+// writes a history of witnesses for url: [node index, content, minutes ago]
+function past(url: string, rows: [number, string, number][]): void {
+  for (const [i, content, ago] of rows) {
+    const n = nodes[i];
+    const body: WitnessBody = { kind: "witness", url, content, size: 1, signer: n.key.pub, time: Date.now() - ago * 60_000 };
+    n.submit(seal(body, n.key.priv));
+  }
+}
+
+test("updates versus swaps: an honest update settles after an hour, even with an uneven rollout", async () => {
+  const h = home({ settle_s: 3600 });
+  const now = sha256hex(GOOD);
+  const old = sha256hex("old version");
+  // a new version that has been stable for two hours runs
+  const a = `${site}/s/upd-a.sh`;
+  past(a, [[0, now, 120], [1, now, 115], [2, now, 110]]);
+  assert.equal((await witcurl(h, a)).verdict.run, true);
+  // an uneven CDN rollout, old and new mixed for 40 minutes, done 80 minutes ago: runs
+  const b = `${site}/s/upd-b.sh`;
+  past(b, [[0, old, 200], [0, now, 120], [1, old, 110], [2, now, 100], [1, old, 80], [1, now, 70], [0, now, 65]]);
+  const rb = await witcurl(h, b);
+  assert.equal(rb.verdict.run, true, rb.notes.join("\n"));
+  assert.match(rb.notes.join("\n"), /uneven rollout/);
+  // the same rollout, but the old version was last seen 20 minutes ago: wait
+  const c = `${site}/s/upd-c.sh`;
+  past(c, [[0, old, 200], [0, now, 50], [1, old, 20]]);
+  const rc = await witcurl(h, c);
+  assert.equal(rc.verdict.run === false && rc.verdict.code, 5);
+  assert.match(rc.notes.join("\n"), /settling: \d+ min left/);
+  // --accept-fresh runs it now
+  assert.equal((await witcurl(h, c, { acceptFresh: true })).verdict.run, true);
+});
+
+test("updates versus swaps: a version that flashed for a few minutes blocks, and is reported", async () => {
+  const h = home({ settle_s: 3600 });
+  const now = sha256hex(GOOD);
+  const evil = sha256hex(EVIL);
+  const d = `${site}/s/upd-d.sh`;
+  // stable for a day, then every node saw a swap 30 minutes ago for 2 minutes, then back
+  past(d, [[0, now, 1440], [1, now, 1400], [2, now, 1300], [0, evil, 32], [1, evil, 31], [2, evil, 30], [0, now, 28], [1, now, 27]]);
+  const r = await witcurl(h, d);
+  assert.equal(r.verdict.run === false && r.verdict.code, 5);
+  assert.match(r.notes.join("\n"), /swap: another version/);
 });

@@ -20,6 +20,9 @@ const HELP = `witcurl: curl | sh, witnessed by the sigcurl log network
       --lint off|warn|strict  ShellCheck first (default warn; strict refuses
                          errors and warnings). A linter: bugs, not malice.
 
+      --accept-fresh     run a version that has not settled yet (by default a
+                         version must be the only one witnesses saw at the
+                         URL for an hour; a quick swap never settles)
       --no-keep          do not keep a copy in $SIGCURL_HOME/evidence/ (kept by
                          default: the network stores only hashes)
       --no-rewrite       keep nested curl | sh calls as they are (by default
@@ -52,7 +55,7 @@ function parse(argv: string[]): Args {
     }
     if (x.startsWith("--")) {
       const k = x.slice(2);
-      const v = ["net", "no-rewrite", "write", "no-keep"].includes(k) ? "1" : argv[++i];
+      const v = ["net", "no-rewrite", "write", "no-keep", "accept-fresh"].includes(k) ? "1" : argv[++i];
       if (v === undefined) throw new Error(`${x} needs a value`);
       a.flags.set(k, [...(a.flags.get(k) ?? []), v]);
     } else a.pos.push(x);
@@ -81,7 +84,7 @@ function report(r: WitcurlResult): void {
 async function witnessed(home: Home, a: Args, url: string | undefined): Promise<WitcurlResult> {
   if (!url) throw new Error("witcurl <url>");
   const min = flag(a, "min-reputation");
-  const r = await witcurl(home, url, { page: flag(a, "page"), minReputation: min === undefined ? undefined : Number(min), keep: flag(a, "no-keep") !== "1" });
+  const r = await witcurl(home, url, { page: flag(a, "page"), minReputation: min === undefined ? undefined : Number(min), keep: flag(a, "no-keep") !== "1", acceptFresh: flag(a, "accept-fresh") === "1" });
   report(r);
   return r;
 }

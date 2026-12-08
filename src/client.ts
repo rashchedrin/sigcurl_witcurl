@@ -16,7 +16,9 @@ import * as M from "./merkle.ts";
 import { moderation, type Mark } from "./moderation.ts";
 
 export type LogConf = { url: string; key: string };
-export type Config = { logs: LogConf[]; quorum: number; max_age_s: number };
+// settle_s: how long a version must be the only thing witnesses see at a
+// URL before witcurl runs it (an hour by default)
+export type Config = { logs: LogConf[]; quorum: number; max_age_s: number; settle_s?: number };
 export type LockEntry = { publisher: string; version: number; content: string; event: string };
 export type Lock = { packages: Record<string, LockEntry> };
 

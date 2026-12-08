@@ -352,7 +352,7 @@ function $agree(_own_0, _ws_0) {
   }
 }
 
-function $witcurl_go(_agreed_0, _enough_0, _logged_0, _flagged_0) {
+function $witcurl_go(_agreed_0, _enough_0, _logged_0, _flagged_0, _settled_0) {
   if (!_agreed_0) {
     return {$: "LRefuse", "code": 1};
   } else {
@@ -365,15 +365,19 @@ function $witcurl_go(_agreed_0, _enough_0, _logged_0, _flagged_0) {
         if (_flagged_0) {
           return {$: "LRefuse", "code": 4};
         } else {
-          return {$: "LRun"};
+          if (!_settled_0) {
+            return {$: "LRefuse", "code": 5};
+          } else {
+            return {$: "LRun"};
+          }
         }
       }
     }
   }
 }
 
-function $witcurl_decide(_own_0, _ws_0, _q_0, _logged_0, _flagged_0) {
-  return $witcurl_go($$agree(_own_0, _ws_0), $$version_ok(_q_0, $$List_length(_ws_0)), _logged_0, _flagged_0);
+function $witcurl_decide(_own_0, _ws_0, _q_0, _logged_0, _flagged_0, _settled_0) {
+  return $witcurl_go($$agree(_own_0, _ws_0), $$version_ok(_q_0, $$List_length(_ws_0)), _logged_0, _flagged_0, _settled_0);
 }
 
 function $mark_hits(_m_0, _trusted_0) {
@@ -451,6 +455,46 @@ function $window($0, $1, $2) {
   }
 }
 
+function $obs_ok(_o_0, _h_0, _since_0) {
+  const _hs_0 = _o_0["hash"];
+  const _t_0 = _o_0["time"];
+  const _x_0 = $$Bool_not($$version_ok(_since_0, _t_0));
+  const _x_1 = $$nat_eq(_hs_0, _h_0);
+  return (_x_0 || _x_1);
+}
+
+function $quiet(_obs_0, _h_0, _since_0) {
+  if (_obs_0.$ === "Nil") {
+    return true;
+  } else {
+    const _o_0 = _obs_0["head"];
+    const _rest_0 = _obs_0["tail"];
+    return $Bool_and($$obs_ok(_o_0, _h_0, _since_0), $$quiet(_rest_0, _h_0, _since_0));
+  }
+}
+
+function $anchor_ok(_o_0, _all_0, _h_0, _cutoff_0) {
+  const _hs_0 = _o_0["hash"];
+  const _t_0 = _o_0["time"];
+  return $Bool_and($$nat_eq(_hs_0, _h_0), $$Bool_and($$version_ok(_t_0, _cutoff_0), $$quiet(_all_0, _h_0, _t_0)));
+}
+
+function $anchored(_cands_0, _all_0, _h_0, _cutoff_0) {
+  if (_cands_0.$ === "Nil") {
+    return false;
+  } else {
+    const _o_0 = _cands_0["head"];
+    const _rest_0 = _cands_0["tail"];
+    const _x_0 = $$anchor_ok(_o_0, _all_0, _h_0, _cutoff_0);
+    const _x_1 = $$anchored(_rest_0, _all_0, _h_0, _cutoff_0);
+    return (_x_0 || _x_1);
+  }
+}
+
+function $settled(_obs_0, _h_0, _cutoff_0) {
+  return $anchored(_obs_0, _obs_0, _h_0, _cutoff_0);
+}
+
 function $Bool_and(_a_0, _b_0) {
   if (!_a_0) {
     return false;
@@ -489,7 +533,13 @@ const $$version_ok = $version_ok;
 const $$mark_hits = $mark_hits;
 const $$flagged = $flagged;
 const $$admit = $admit;
-const $$next_used = $next_used;export default {
+const $$next_used = $next_used;
+const $$Bool_not = $Bool_not;
+const $$obs_ok = $obs_ok;
+const $$quiet = $quiet;
+const $$Bool_and = $Bool_and;
+const $$anchor_ok = $anchor_ok;
+const $$anchored = $anchored;export default {
   "gate": run_lib((a0,a1,a2) => run_loop($gate(a0,nat_in(a1),a2)), 3),
   "decide": run_lib((a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10) => run_loop($decide(a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10)), 11),
   "version_ok": run_lib((a0,a1) => run_loop($version_ok(nat_in(a0),nat_in(a1))), 2),
@@ -505,12 +555,17 @@ const $$next_used = $next_used;export default {
   "key_state_active": run_lib((a0,a1) => run_loop($key_state_active(a0,nat_in(a1))), 2),
   "key_active": run_lib((a0,a1) => run_loop($key_active(a0,nat_in(a1))), 2),
   "agree": run_lib((a0,a1) => run_loop($agree(nat_in(a0),a1)), 2),
-  "witcurl_go": run_lib((a0,a1,a2,a3) => run_loop($witcurl_go(a0,a1,a2,a3)), 4),
-  "witcurl_decide": run_lib((a0,a1,a2,a3,a4) => run_loop($witcurl_decide(nat_in(a0),a1,nat_in(a2),a3,a4)), 5),
+  "witcurl_go": run_lib((a0,a1,a2,a3,a4) => run_loop($witcurl_go(a0,a1,a2,a3,a4)), 5),
+  "witcurl_decide": run_lib((a0,a1,a2,a3,a4,a5) => run_loop($witcurl_decide(nat_in(a0),a1,nat_in(a2),a3,a4,a5)), 6),
   "mark_hits": run_lib((a0,a1) => run_loop($mark_hits(a0,a1)), 2),
   "flagged": run_lib((a0,a1) => run_loop($flagged(a0,a1)), 2),
   "release_live": run_lib((a0,a1) => run_loop($release_live(a0,nat_in(a1))), 2),
   "admit": run_lib((a0,a1) => run_loop($admit(nat_in(a0),nat_in(a1))), 2),
   "next_used": run_lib((a0,a1) => run_loop($next_used(a0,nat_in(a1))), 2),
   "window": run_lib((a0,a1,a2) => run_loop($window(nat_in(a0),nat_in(a1),nat_in(a2))), 3),
+  "obs_ok": run_lib((a0,a1,a2) => run_loop($obs_ok(a0,nat_in(a1),nat_in(a2))), 3),
+  "quiet": run_lib((a0,a1,a2) => run_loop($quiet(a0,nat_in(a1),nat_in(a2))), 3),
+  "anchor_ok": run_lib((a0,a1,a2,a3) => run_loop($anchor_ok(a0,a1,nat_in(a2),nat_in(a3))), 4),
+  "anchored": run_lib((a0,a1,a2,a3) => run_loop($anchored(a0,a1,nat_in(a2),nat_in(a3))), 4),
+  "settled": run_lib((a0,a1,a2) => run_loop($settled(a0,nat_in(a1),nat_in(a2))), 3),
 };

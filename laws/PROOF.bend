@@ -465,9 +465,9 @@ def and_r(a: Bool, -b: Bool, e: {Bool.and(a, b) == True{} : Bool}) -> {b == True
     case True{}:
       e
 
-def lgo_law(agreed: Bool, enough: Bool, logged: Bool, flagged: Bool)
-  -> {Spec.is_lrun(Core.witcurl_go(agreed, enough, logged, flagged))
-      == Bool.and(agreed, Bool.and(enough, Bool.and(logged, Bool.not(flagged)))) : Bool}:
+def lgo_law(agreed: Bool, enough: Bool, logged: Bool, flagged: Bool, settled: Bool)
+  -> {Spec.is_lrun(Core.witcurl_go(agreed, enough, logged, flagged, settled))
+      == Bool.and(agreed, Bool.and(enough, Bool.and(logged, Bool.and(Bool.not(flagged), settled)))) : Bool}:
   match agreed:
     case False{}:
       {==}
@@ -481,13 +481,17 @@ def lgo_law(agreed: Bool, enough: Bool, logged: Bool, flagged: Bool)
               {==}
             case True{}:
               match flagged:
-                case False{}:
-                  {==}
                 case True{}:
                   {==}
+                case False{}:
+                  match settled:
+                    case False{}:
+                      {==}
+                    case True{}:
+                      {==}
 
-def lgo_flag(agreed: Bool, enough: Bool, logged: Bool)
-  -> {Spec.is_lrun(Core.witcurl_go(agreed, enough, logged, True{})) == False{} : Bool}:
+def lgo_flag(agreed: Bool, enough: Bool, logged: Bool, -settled: Bool)
+  -> {Spec.is_lrun(Core.witcurl_go(agreed, enough, logged, True{}, settled)) == False{} : Bool}:
   match agreed:
     case False{}:
       {==}
@@ -502,8 +506,8 @@ def lgo_flag(agreed: Bool, enough: Bool, logged: Bool)
             case True{}:
               {==}
 
-def Laws.witcurl_exec_witnessed(own, ws, q, logged, flagged):
-  lgo_law(Core.agree(own, ws), Core.version_ok(q, List.length(&2, Nat, ws)), logged, flagged)
+def Laws.witcurl_exec_witnessed(own, ws, q, logged, flagged, settled):
+  lgo_law(Core.agree(own, ws), Core.version_ok(q, List.length(&2, Nat, ws)), logged, flagged, settled)
 
 def Laws.agree_means_same(own, ws, ok):
   match ws:
@@ -513,8 +517,8 @@ def Laws.agree_means_same(own, ws, ok):
       (eq_sound(h, own, and_l(Core.nat_eq(h, own), Core.agree(own, t), ok)),
        Laws.agree_means_same(own, t, and_r(Core.nat_eq(h, own), Core.agree(own, t), ok)))
 
-def Laws.flag_blocks(own, ws, q, logged):
-  lgo_flag(Core.agree(own, ws), Core.version_ok(q, List.length(&2, Nat, ws)), logged)
+def Laws.flag_blocks(own, ws, q, logged, settled):
+  lgo_flag(Core.agree(own, ws), Core.version_ok(q, List.length(&2, Nat, ws)), logged, settled)
 
 def Laws.trusted_flag_blocks(before, m, after, trusted, inm):
   match before:
@@ -559,3 +563,117 @@ def window_le(+k: Nat, +budget: Nat, +used: Nat, le: Spec.LE(used, budget)) -> S
 
 def Laws.window_bound(k, budget):
   window_le(k, budget, 0n, Unit{})
+
+# Settling
+# --------
+
+def not_true(b: Bool, e: {Bool.not(b) == True{} : Bool}) -> {b == False{} : Bool}:
+  match b:
+    case False{}:
+      {==}
+    case True{}:
+      Empty.absurd({True{} == False{} : Bool}, ft(e))
+
+def or_false_true(a: Bool, e: {Bool.or(a, False{}) == True{} : Bool}) -> {a == True{} : Bool}:
+  match a:
+    case True{}:
+      {==}
+    case False{}:
+      Empty.absurd({False{} == True{} : Bool}, ft(e))
+
+# t <= c and c <= x give t <= x
+def vo_trans(t: Nat, c: Nat, x: Nat, tc: {Core.version_ok(t, c) == True{} : Bool}, cx: {Core.version_ok(c, x) == True{} : Bool})
+  -> {Core.version_ok(t, x) == True{} : Bool}:
+  match t:
+    case 0n:
+      {==}
+    case 1n+t1:
+      match c:
+        case 0n:
+          Empty.absurd({Core.version_ok(1n+t1, x) == True{} : Bool}, ft(tc))
+        case 1n+c1:
+          match x:
+            case 0n:
+              Empty.absurd({Core.version_ok(1n+t1, 0n) == True{} : Bool}, ft(cx))
+            case 1n+x1:
+              vo_trans(t1, c1, x1, tc, cx)
+
+# x < t and t <= c give x < c, as version_ok answers
+def vo_below.fin(+t: Nat, +c: Nat, +x: Nat, b: Bool, eb: {Core.version_ok(c, x) == b : Bool},
+  tc: {Core.version_ok(t, c) == True{} : Bool}, f: {Core.version_ok(t, x) == False{} : Bool})
+  -> {Core.version_ok(c, x) == False{} : Bool}:
+  match b:
+    case False{}:
+      eb
+    case True{}:
+      Empty.absurd({Core.version_ok(c, x) == False{} : Bool},
+        tf(Equal.trans(Bool, True{}, Core.version_ok(t, x), False{}, Equal.sym(Bool, Core.version_ok(t, x), True{}, vo_trans(t, c, x, tc, eb)), f)))
+
+def obs_mono.fin(+x: Nat, +t: Nat, +c: Nat, hit: Bool,
+  tc: {Core.version_ok(t, c) == True{} : Bool},
+  e: {Bool.or(Bool.not(Core.version_ok(t, x)), hit) == True{} : Bool},
+  below: {Core.version_ok(t, x) == False{} : Bool} -> {Core.version_ok(c, x) == False{} : Bool})
+  -> {Bool.or(Bool.not(Core.version_ok(c, x)), hit) == True{} : Bool}:
+  match hit:
+    case True{}:
+      or_true(Bool.not(Core.version_ok(c, x)))
+    case False{}:
+      %Equal.sym(Bool, Core.version_ok(c, x), False{}, below(not_true(Core.version_ok(t, x), or_false_true(Bool.not(Core.version_ok(t, x)), e)))) : {Bool.or(Bool.not(_), False{}) == True{} : Bool}
+      {==}
+
+# an observation fine from t on is fine from any later c on
+def obs_mono(o: Core.Obs, +h: Nat, +t: Nat, +c: Nat, +tc: {Core.version_ok(t, c) == True{} : Bool},
+  e: {Core.obs_ok(o, h, t) == True{} : Bool}) -> {Core.obs_ok(o, h, c) == True{} : Bool}:
+  match o:
+    case Core.Obs{hs, +x}:
+      obs_mono.fin(x, t, c, Core.nat_eq(hs, h), tc, e, f => vo_below.fin(t, c, x, Core.version_ok(c, x), {==}, tc, f))
+
+def and_true(-a: Bool, -b: Bool, ea: {a == True{} : Bool}, eb: {b == True{} : Bool}) -> {Bool.and(a, b) == True{} : Bool}:
+  %Equal.sym(Bool, a, True{}, ea) : {Bool.and(_, b) == True{} : Bool}
+  eb
+
+# quiet from t on is quiet from any later c on
+def quiet_mono(+obs: List<&2, Core.Obs>, +h: Nat, +t: Nat, +c: Nat, +tc: {Core.version_ok(t, c) == True{} : Bool},
+  +q: {Core.quiet(obs, h, t) == True{} : Bool}) -> {Core.quiet(obs, h, c) == True{} : Bool}:
+  match obs:
+    case Nil{}:
+      {==}
+    case o <> rest:
+      and_true(Core.obs_ok(o, h, c), Core.quiet(rest, h, c),
+        obs_mono(o, h, t, c, tc, and_l(Core.obs_ok(o, h, t), Core.quiet(rest, h, t), q)),
+        quiet_mono(rest, h, t, c, tc, and_r(Core.obs_ok(o, h, t), Core.quiet(rest, h, t), q)))
+
+def anchor_quiet.go(+t: Nat, +all: List<&2, Core.Obs>, +h: Nat, +cutoff: Nat,
+  +r: {Bool.and(Core.version_ok(t, cutoff), Core.quiet(all, h, t)) == True{} : Bool}) -> {Core.quiet(all, h, cutoff) == True{} : Bool}:
+  quiet_mono(all, h, t, cutoff, and_l(Core.version_ok(t, cutoff), Core.quiet(all, h, t), r), and_r(Core.version_ok(t, cutoff), Core.quiet(all, h, t), r))
+
+# an anchor at t <= cutoff makes the whole list quiet from cutoff on
+def anchor_quiet(o: Core.Obs, +all: List<&2, Core.Obs>, +h: Nat, +cutoff: Nat,
+  e: {Core.anchor_ok(o, all, h, cutoff) == True{} : Bool}) -> {Core.quiet(all, h, cutoff) == True{} : Bool}:
+  match o:
+    case Core.Obs{hs, +t}:
+      anchor_quiet.go(t, all, h, cutoff, and_r(Core.nat_eq(hs, h), Bool.and(Core.version_ok(t, cutoff), Core.quiet(all, h, t)), e))
+
+def anchored_quiet.fin(-o: Core.Obs, -rest: List<&2, Core.Obs>, -all: List<&2, Core.Obs>, -h: Nat, -cutoff: Nat, b: Bool,
+  eb: {Core.anchor_ok(o, all, h, cutoff) == b : Bool},
+  e: {Bool.or(b, Core.anchored(rest, all, h, cutoff)) == True{} : Bool},
+  here: {Core.anchor_ok(o, all, h, cutoff) == True{} : Bool} -> {Core.quiet(all, h, cutoff) == True{} : Bool},
+  later: {Core.anchored(rest, all, h, cutoff) == True{} : Bool} -> {Core.quiet(all, h, cutoff) == True{} : Bool})
+  -> {Core.quiet(all, h, cutoff) == True{} : Bool}:
+  match b:
+    case True{}:
+      here(eb)
+    case False{}:
+      later(e)
+
+def anchored_quiet(cands: List<&2, Core.Obs>, +all: List<&2, Core.Obs>, +h: Nat, +cutoff: Nat,
+  e: {Core.anchored(cands, all, h, cutoff) == True{} : Bool}) -> {Core.quiet(all, h, cutoff) == True{} : Bool}:
+  match cands:
+    case Nil{}:
+      Empty.absurd({Core.quiet(all, h, cutoff) == True{} : Bool}, ft(e))
+    case +o <> rest:
+      anchored_quiet.fin(o, rest, all, h, cutoff, Core.anchor_ok(o, all, h, cutoff), {==}, e,
+        x => anchor_quiet(o, all, h, cutoff, x), y => anchored_quiet(rest, all, h, cutoff, y))
+
+def Laws.settled_quiet(obs, h, cutoff, e):
+  anchored_quiet(obs, obs, h, cutoff, e)

@@ -38,6 +38,8 @@ import { WitnessDesk } from "./witness.ts";
 import * as M from "./merkle.ts";
 
 export const MAX_ENTRY = 8 * 1024;
+export const WATCH_MS = 24 * 3600_000; // how long a witnessed url is re-checked
+export const WATCH_EVERY_MS = 10 * 60_000;
 
 export type NodeOpts = {
   allowPrivate: boolean; // witcurl may witness private addresses (tests only)
@@ -106,6 +108,7 @@ export class LogNode {
   checked = new Set<string>(); // head pairs already compared
   equivocations: Equivocation[] = [];
   head: STH | null = null;
+  watched = new Map<string, { page?: string; until: number }>(); // urls this node re-checks
   now: () => number = Date.now;
 
   constructor(dir: string, peers: Peer[] = [], opts: Partial<NodeOpts> | boolean = {}) {
@@ -310,6 +313,9 @@ export class LogNode {
     if (typeof url !== "string" || url.length > 2048) throw new Error("bad url");
     if (page !== undefined && (typeof page !== "string" || page.length > 2048)) throw new Error("bad page");
     const { body: data, at } = await this.desk.fetch(url, page);
+    // keep re-checking this url for a day, so a swap shown only briefly is
+    // seen and logged even if nobody happened to run witcurl right then
+    if (!this.watched.has(url)) this.watched.set(url, { page, until: this.now() + WATCH_MS });
     const content = sha256hex(data);
     // denied bytes are not witnessed, so witcurl cannot gather a quorum for them
     if (this.denied(content)) throw new Error("this content is on this log's denylist; not witnessed");
@@ -322,6 +328,23 @@ export class LogNode {
     const body: WitnessBody = { kind: "witness", url, content, size: data.length, signer: this.key.pub, time: at };
     const r = this.submit(seal(body, this.key.priv));
     return { witness: this.entries[r.index], index: r.index };
+  }
+
+  // one round of re-checks: every watched url, once (each counts against
+  // the same per-host and per-node fetch budgets as any witness)
+  async watchTick(): Promise<void> {
+    const t = this.now();
+    for (const [url, w] of this.watched) {
+      if (t > w.until) {
+        this.watched.delete(url);
+        continue;
+      }
+      try {
+        await this.witness(url, w.page);
+      } catch {
+        // a down site or a spent budget just skips this round
+      }
+    }
   }
 
   // the operator removes bytes from this mirror, in public
@@ -533,8 +556,10 @@ export class LogNode {
     srv.maxHeadersCount = 50;
     const timer = gossipMs > 0 ? setInterval(() => void this.gossipOnce(), gossipMs) : null;
     const gc = setInterval(() => void this.gc(), 10 * 60_000);
+    const watch = gossipMs > 0 ? setInterval(() => void this.watchTick(), WATCH_EVERY_MS) : null;
     srv.on("close", () => {
       if (timer) clearInterval(timer);
+      if (watch) clearInterval(watch);
       clearInterval(gc);
     });
     return new Promise((ok) => srv.listen(port, host, () => ok(srv)));

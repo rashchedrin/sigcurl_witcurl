@@ -160,8 +160,8 @@ def agree(+own: Nat, ws: List<&2, Nat>) -> Bool:
       Bool.and(nat_eq(h, own), agree(own, t))
 
 # the codes: 1 a witness saw other bytes, 2 too few witnesses, 3 not
-# provably logged, 4 flagged by a trusted moderator
-def witcurl_go(agreed: Bool, enough: Bool, logged: Bool, flagged: Bool) -> LVerdict:
+# provably logged, 4 flagged by a trusted moderator, 5 not yet settled
+def witcurl_go(agreed: Bool, enough: Bool, logged: Bool, flagged: Bool, settled: Bool) -> LVerdict:
   match agreed:
     case False{}:
       LRefuse{1n}
@@ -178,11 +178,15 @@ def witcurl_go(agreed: Bool, enough: Bool, logged: Bool, flagged: Bool) -> LVerd
                 case True{}:
                   LRefuse{4n}
                 case False{}:
-                  LRun{}
+                  match settled:
+                    case False{}:
+                      LRefuse{5n}
+                    case True{}:
+                      LRun{}
 
 # q witnesses at least: version_ok(q, n) is q <= n
-def witcurl_decide(+own: Nat, +ws: List<&2, Nat>, q: Nat, logged: Bool, flagged: Bool) -> LVerdict:
-  witcurl_go(agree(own, ws), version_ok(q, List.length(&2, Nat, ws)), logged, flagged)
+def witcurl_decide(+own: Nat, +ws: List<&2, Nat>, q: Nat, logged: Bool, flagged: Bool, settled: Bool) -> LVerdict:
+  witcurl_go(agree(own, ws), version_ok(q, List.length(&2, Nat, ws)), logged, flagged, settled)
 
 # a moderator's mark on the content: malicious or not
 type Mark is Data:
@@ -242,3 +246,47 @@ def window(k: Nat, +budget: Nat, +used: Nat) -> Nat:
       used
     case 1n+r:
       window(r, budget, next_used(admit(used, budget), used))
+
+# Settling
+# --------
+# Telling an update from a swap. Every witness of a URL, from every node,
+# is an observation: a content hash (as a small Nat id) and a time. A
+# version h is settled at cutoff (now minus T) when some observation of h
+# at or before cutoff has been followed only by observations of h. An
+# honest update, even one a CDN rolls out unevenly so nodes see old and
+# new mixed, settles T after the old version is last seen. A swap that
+# flashes for a minute and is gone never settles, and the version that
+# comes back after it must settle again.
+
+type Obs is Data:
+  Obs{hash: Nat, time: Nat}
+
+# o is before since, or shows h
+def obs_ok(o: Obs, +h: Nat, +since: Nat) -> Bool:
+  match o:
+    case Obs{hs, t}:
+      Bool.or(Bool.not(version_ok(since, t)), nat_eq(hs, h))
+
+# nothing but h was observed at or after since
+def quiet(obs: List<&2, Obs>, +h: Nat, +since: Nat) -> Bool:
+  match obs:
+    case Nil{}:
+      True{}
+    case o <> rest:
+      Bool.and(obs_ok(o, h, since), quiet(rest, h, since))
+
+# o is an observation of h at or before cutoff, with nothing else since
+def anchor_ok(o: Obs, +all: List<&2, Obs>, +h: Nat, +cutoff: Nat) -> Bool:
+  match o:
+    case Obs{hs, +t}:
+      Bool.and(nat_eq(hs, h), Bool.and(version_ok(t, cutoff), quiet(all, h, t)))
+
+def anchored(cands: List<&2, Obs>, +all: List<&2, Obs>, +h: Nat, +cutoff: Nat) -> Bool:
+  match cands:
+    case Nil{}:
+      False{}
+    case o <> rest:
+      Bool.or(anchor_ok(o, all, h, cutoff), anchored(rest, all, h, cutoff))
+
+def settled(+obs: List<&2, Obs>, +h: Nat, +cutoff: Nat) -> Bool:
+  anchored(obs, obs, h, cutoff)

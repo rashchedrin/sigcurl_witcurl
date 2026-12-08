@@ -26,6 +26,9 @@ jobs:
           subject-path: |
             sigcurl-*.tar.gz
             sigcurl_*_all.deb
-      - run: gh release create "$GITHUB_REF_NAME" sigcurl-*.tar.gz sigcurl_*_all.deb SHA256SUMS --title "$GITHUB_REF_NAME" --notes "Verify: sha256sum -c SHA256SUMS; gh attestation verify <file> --repo $GITHUB_REPOSITORY"
+      - run: |
+          gh release create "$GITHUB_REF_NAME" sigcurl-*.tar.gz sigcurl_*_all.deb SHA256SUMS \
+            --title "$GITHUB_REF_NAME" \
+            --notes "To verify: sha256sum -c SHA256SUMS, then gh attestation verify FILE --repo $GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}

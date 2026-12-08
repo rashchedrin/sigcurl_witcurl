@@ -1,9 +1,11 @@
 // Rewrites `curl ... | sh` and its cousins in shell text so the download
 // goes through lcurl instead. lcurl applies this to every script it hands
 // out, so a script that itself pipes a download into a shell gets that
-// download witnessed too, and so on at every level. Each rewritten call
-// carries DCURL_DEPTH one higher, and lcurl refuses past MAX_DEPTH, so a
-// script that fetches itself cannot recurse forever.
+// download witnessed too, and so on at every level, with no depth limit.
+// Each rewritten call carries DCURL_CHAIN: the hashes of the scripts
+// already running above it. lcurl refuses only a script whose hash is
+// already in its chain, a loop (A runs B runs A), never a deep but finite
+// chain of distinct installers.
 //
 // Handled, with curl or wget as the fetcher:
 //   curl -fsSL URL | sh            wget -qO- URL | sudo bash -s -- args
@@ -17,7 +19,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-export const MAX_DEPTH = 8;
+import { sha256hex } from "./crypto.ts";
 
 const SHELLS = "sh|bash|zsh|dash|ksh";
 const FETCH = /^\s*(curl|wget)\b/;
@@ -34,9 +36,9 @@ function urlOf(cmd: string): string | null {
 
 export type Rewrite = { text: string; count: number };
 
-// depth null: a file the user rewrites, run at top level, so no prefix
-export function rewrite(text: string, depth: number | null = 0): Rewrite {
-  const call = (url: string) => (depth === null ? `lcurl ${url}` : `DCURL_DEPTH=${depth + 1} lcurl ${url}`);
+// chain null: a file the user rewrites, run at top level, so no prefix
+export function rewrite(text: string, chain: string[] | null = []): Rewrite {
+  const call = (url: string) => (chain === null || chain.length === 0 ? `lcurl ${url}` : `DCURL_CHAIN=${chain.join(",")} lcurl ${url}`);
   let count = 0;
   const swap = (segment: string): string | null => {
     // words before the fetcher that leave it the command: a Dockerfile
@@ -81,21 +83,28 @@ export function rewrite(text: string, depth: number | null = 0): Rewrite {
   return { text: lines.join("\n"), count };
 }
 
-export function currentDepth(): number {
-  const d = Number(process.env.DCURL_DEPTH ?? 0);
-  return Number.isSafeInteger(d) && d >= 0 ? d : MAX_DEPTH + 1;
+// the scripts running above this call, from DCURL_CHAIN
+export function currentChain(): string[] {
+  return (process.env.DCURL_CHAIN ?? "").split(",").filter((h) => /^[0-9a-f]{16}$/.test(h));
 }
 
-// what dcurl and lcurl do to a script before handing it out: refuse past
-// MAX_DEPTH, else rewrite its nested downloads (unless asked not to)
+// a script's short id in a chain
+export function chainId(blob: Buffer): string {
+  return sha256hex(blob).slice(0, 16);
+}
+
+// what dcurl and lcurl do to a script before handing it out: refuse a
+// loop, else rewrite its nested downloads (unless asked not to) so each
+// carries the chain with this script added
 export function prepare(blob: Buffer, enabled: boolean, say: (s: string) => void = (s) => console.error(s)): Buffer | null {
-  const depth = currentDepth();
-  if (depth > MAX_DEPTH) {
-    say(`REFUSED: nested downloads ${depth} levels deep (a script fetching itself?)`);
+  const chain = currentChain();
+  const id = chainId(blob);
+  if (chain.includes(id)) {
+    say(`REFUSED: loop: this script (${id}) is already running ${chain.length - chain.indexOf(id)} level(s) up`);
     return null;
   }
   if (!enabled) return blob;
-  const r = rewrite(blob.toString("utf8"), depth);
+  const r = rewrite(blob.toString("utf8"), [...chain, id]);
   if (r.count > 0) say(`  rewrite: ${r.count} nested curl | sh call(s) now go through lcurl (--no-rewrite to keep them)`);
   return r.count > 0 ? Buffer.from(r.text) : blob;
 }

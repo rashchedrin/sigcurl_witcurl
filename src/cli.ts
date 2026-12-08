@@ -9,7 +9,7 @@ import { Home, readLock, resolve, writeLock, type Resolution } from "./client.ts
 import { LogNode, type Peer } from "./node.ts";
 import * as Pub from "./publisher.ts";
 import { lintGate, lintMode } from "./lint.ts";
-import { currentDepth, prepare } from "./rewrite.ts";
+import { prepare } from "./rewrite.ts";
 import * as LcurlCli from "./lcurl_cli.ts";
 import { runSandboxed } from "./sandbox.ts";
 import { seal, type PublishBody, type TakedownBody } from "./events.ts";
@@ -211,7 +211,7 @@ export async function main(argv: string[]): Promise<number> {
       const r = await verified(home, a);
       const body = r.verdict.run ? prepare(r.blob!, flag(a, "no-rewrite") !== "1") : null;
       if (!body || !lintGate(body, lintMode(flag(a, "lint")))) return 1;
-      return runSandboxed(body, a.rest, { net: flag(a, "net") === "1", rw: a.flags.get("rw"), ro: a.flags.get("ro"), home: home.dir, depth: currentDepth() + 1 });
+      return runSandboxed(body, a.rest, { net: flag(a, "net") === "1", rw: a.flags.get("rw"), ro: a.flags.get("ro"), home: home.dir });
     }
     case "keygen": {
       const out = a.pos[1];

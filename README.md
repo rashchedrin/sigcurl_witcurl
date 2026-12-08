@@ -253,7 +253,7 @@ free-for-all. The limits are defaults; `dcurl node` takes flags for them.
 | Replaying tree heads to make a node hammer its peers | Each pair of heads is compared once. |
 | Using our nodes to DDoS someone else (lcurl) | A node fetches only URLs the same host tells users to pipe into a shell. Limits: once a minute per URL, 30 an hour per host, 600 an hour per node, 8 at a time. Redirects must stay on the same host. A host that did not endorse a URL is not asked again for 10 minutes, and its endorsement page is fetched at most once per 5 minutes. Private, loopback and link-local addresses are refused at every DNS answer and redirect. |
 | A hostile log or mirror sending endless data | The client reads at most 64 MB of JSON, and at most the event's declared size for a blob. |
-| A script that fetches itself forever | Nested calls carry `DCURL_DEPTH`; past 8 levels they are refused. |
+| A script that fetches itself forever | Nested calls carry `DCURL_CHAIN`, the hashes of the scripts running above them. A script already in its own chain is a loop and is refused. There is no depth limit. |
 | A moderator's mistake | Moderators can change a verdict. Only their latest one counts; earlier ones stay in the log as history. On a tie, malicious wins. |
 
 The rate-limit decision is the Bend core's `admit`, and the law
@@ -279,7 +279,8 @@ pipes into a shell goes through lcurl. This covers:
 - `eval "$(curl ...)"`.
 
 Each nested lcurl rewrites what it hands out too, so this applies at every
-level, up to depth 8. `--no-rewrite` turns it off.
+level, with no depth limit. Only loops are refused: a script whose hash
+is already running above it. `--no-rewrite` turns it off.
 
 With `run --net`, the sandbox gets a read-only dcurl and a throwaway copy
 of your trust settings for the nested calls. Without `--net` the nested

@@ -6,7 +6,7 @@ import { isHex, keyId, type KeyPair } from "./crypto.ts";
 import { Home, syncLog } from "./client.ts";
 import { lcurl, mark, moderators, rate, reputation, setModerators, type LcurlResult } from "./lcurl.ts";
 import { lintGate, lintMode } from "./lint.ts";
-import { currentDepth, prepare, rewritePath } from "./rewrite.ts";
+import { prepare, rewritePath } from "./rewrite.ts";
 import { runSandboxed } from "./sandbox.ts";
 
 const HELP = `lcurl: curl | sh, witnessed by the dcurl log network
@@ -100,7 +100,7 @@ export async function main(argv: string[]): Promise<number> {
       const r = await witnessed(home, a, a.pos[1]);
       const body = r.verdict.run ? prepare(r.body, flag(a, "no-rewrite") !== "1") : null;
       if (!body || !lintGate(body, lintMode(flag(a, "lint")))) return 1;
-      return runSandboxed(body, a.rest, { net: flag(a, "net") === "1", rw: a.flags.get("rw"), ro: a.flags.get("ro"), home: home.dir, depth: currentDepth() + 1 });
+      return runSandboxed(body, a.rest, { net: flag(a, "net") === "1", rw: a.flags.get("rw"), ro: a.flags.get("ro"), home: home.dir });
     }
     case "rewrite": {
       // curl | sh in your own scripts, rewritten to lcurl

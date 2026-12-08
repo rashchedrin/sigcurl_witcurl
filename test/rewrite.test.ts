@@ -5,21 +5,21 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { MAX_DEPTH, prepare, rewrite, rewritePath } from "../src/rewrite.ts";
+import { chainId, prepare, rewrite, rewritePath } from "../src/rewrite.ts";
 
 const cases: [string, string][] = [
-  ["curl -fsSL https://get.x.io/i.sh | sh", "DCURL_DEPTH=1 lcurl https://get.x.io/i.sh | sh"],
-  ["curl https://x.io/a | sudo bash -s -- --yes", "DCURL_DEPTH=1 lcurl https://x.io/a | sudo bash -s -- --yes"],
-  ["wget -qO- https://x.io/a|bash", "DCURL_DEPTH=1 lcurl https://x.io/a|bash"],
-  ['sh -c "$(curl -fsSL https://x.io/a)"', 'sh -c "$(DCURL_DEPTH=1 lcurl https://x.io/a)"'],
-  ['bash -c "$(wget -qO- https://x.io/a)"', 'bash -c "$(DCURL_DEPTH=1 lcurl https://x.io/a)"'],
-  ["bash <(curl -s https://x.io/a)", "bash <(DCURL_DEPTH=1 lcurl https://x.io/a)"],
-  ["source <(curl -s https://x.io/a)", "source <(DCURL_DEPTH=1 lcurl https://x.io/a)"],
-  [". <(curl -s https://x.io/a)", ". <(DCURL_DEPTH=1 lcurl https://x.io/a)"],
-  ['eval "$(curl -fsSL https://x.io/a)"', 'eval "$(DCURL_DEPTH=1 lcurl https://x.io/a)"'],
-  ['curl -H "Accept: x" -fsSL "$URL" | sh', 'DCURL_DEPTH=1 lcurl "$URL" | sh'],
-  ["cd /tmp && curl -fsSL https://x.io/a | sh && echo done", "cd /tmp && DCURL_DEPTH=1 lcurl https://x.io/a | sh && echo done"],
-  ["RUN curl -fsSL https://x.io/a | sudo -E bash -", "RUN DCURL_DEPTH=1 lcurl https://x.io/a | sudo -E bash -"],
+  ["curl -fsSL https://get.x.io/i.sh | sh", "lcurl https://get.x.io/i.sh | sh"],
+  ["curl https://x.io/a | sudo bash -s -- --yes", "lcurl https://x.io/a | sudo bash -s -- --yes"],
+  ["wget -qO- https://x.io/a|bash", "lcurl https://x.io/a|bash"],
+  ['sh -c "$(curl -fsSL https://x.io/a)"', 'sh -c "$(lcurl https://x.io/a)"'],
+  ['bash -c "$(wget -qO- https://x.io/a)"', 'bash -c "$(lcurl https://x.io/a)"'],
+  ["bash <(curl -s https://x.io/a)", "bash <(lcurl https://x.io/a)"],
+  ["source <(curl -s https://x.io/a)", "source <(lcurl https://x.io/a)"],
+  [". <(curl -s https://x.io/a)", ". <(lcurl https://x.io/a)"],
+  ['eval "$(curl -fsSL https://x.io/a)"', 'eval "$(lcurl https://x.io/a)"'],
+  ['curl -H "Accept: x" -fsSL "$URL" | sh', 'lcurl "$URL" | sh'],
+  ["cd /tmp && curl -fsSL https://x.io/a | sh && echo done", "cd /tmp && lcurl https://x.io/a | sh && echo done"],
+  ["RUN curl -fsSL https://x.io/a | sudo -E bash -", "RUN lcurl https://x.io/a | sudo -E bash -"],
 ];
 
 test("every curl | sh form becomes an lcurl call, the rest untouched", () => {
@@ -36,10 +36,10 @@ test("left alone: plain downloads, comments, pipes to other programs", () => {
   ]) assert.deepEqual(rewrite(s), { text: s, count: 0 }, s);
 });
 
-test("depth rises with each level, and counts are reported", () => {
-  const r = rewrite("curl https://a | sh\nwget -qO- https://b | bash\n", 3);
+test("the chain of running scripts travels with each nested call", () => {
+  const r = rewrite("curl https://a | sh\nwget -qO- https://b | bash\n", ["00112233aabbccdd", "deadbeefdeadbeef"]);
   assert.equal(r.count, 2);
-  assert.match(r.text, /DCURL_DEPTH=4 lcurl https:\/\/a/);
+  assert.match(r.text, /^DCURL_CHAIN=00112233aabbccdd,deadbeefdeadbeef lcurl https:\/\/a \| sh$/m);
 });
 
 test("rewrite <dir> finds shell-ish files, dry run by default, --write changes them", () => {
@@ -59,16 +59,23 @@ test("rewrite <dir> finds shell-ish files, dry run by default, --write changes t
   fs.rmSync(d, { recursive: true });
 });
 
-test("past MAX_DEPTH nested levels, scripts are refused", () => {
-  const old = process.env.DCURL_DEPTH;
+test("no depth limit, only loops are refused", () => {
+  const old = process.env.DCURL_CHAIN;
   try {
-    process.env.DCURL_DEPTH = String(MAX_DEPTH + 1);
-    assert.equal(prepare(Buffer.from("echo hi"), true, () => {}), null);
-    process.env.DCURL_DEPTH = "2";
-    assert.match(prepare(Buffer.from("curl https://a | sh"), true, () => {})!.toString(), /DCURL_DEPTH=3 lcurl/);
-    assert.equal(prepare(Buffer.from("curl https://a | sh"), false, () => {})!.toString(), "curl https://a | sh");
+    // a hundred distinct scripts deep is fine
+    process.env.DCURL_CHAIN = Array.from({ length: 100 }, (_, i) => i.toString(16).padStart(16, "0")).join(",");
+    const a = Buffer.from("curl https://a | sh");
+    const out = prepare(a, true, () => {})!.toString();
+    assert.match(out, new RegExp(`DCURL_CHAIN=.*,${chainId(a)} lcurl https://a`));
+    // a script already running above is a loop
+    process.env.DCURL_CHAIN = `0000000000000001,${chainId(a)},0000000000000002`;
+    const said: string[] = [];
+    assert.equal(prepare(a, true, (s) => said.push(s)), null);
+    assert.match(said.join(""), /loop/);
+    delete process.env.DCURL_CHAIN;
+    assert.equal(prepare(a, false, () => {})!.toString(), "curl https://a | sh");
   } finally {
-    if (old === undefined) delete process.env.DCURL_DEPTH;
-    else process.env.DCURL_DEPTH = old;
+    if (old === undefined) delete process.env.DCURL_CHAIN;
+    else process.env.DCURL_CHAIN = old;
   }
 });

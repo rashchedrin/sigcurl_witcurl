@@ -1,0 +1,33 @@
+# Snap Store build. Classic confinement: sigcurl must start bubblewrap,
+# which needs the host's /usr/bin/bwrap and its AppArmor profile; a strict
+# snap cannot create the user namespaces a sandbox needs. Classic snaps
+# need a manual review by the Snap Store (see docs/PACKAGING.md).
+name: sigcurl
+base: core24
+version: "0.1.0"
+summary: Verified and witnessed replacements for curl | sh
+description: |
+  sigcurl runs a script only when its author signed it and several public
+  record servers agree on it. witcurl runs a script from a site that only
+  offers curl | sh only when a pool of witness servers downloaded the very
+  same bytes and recorded it. Requires bubblewrap on the host.
+grade: devel
+confinement: classic
+license: Proprietary # until a license is chosen
+
+apps:
+  sigcurl:
+    command: share/sigcurl/bin/sigcurl
+  witcurl:
+    command: share/sigcurl/bin/witcurl
+
+parts:
+  node:
+    plugin: nil
+    stage-snaps: [node/22/stable]
+  sigcurl:
+    plugin: make
+    source: ../..
+    make-parameters: [PREFIX=/]
+    build-snaps: [node/24/stable]
+    after: [node]

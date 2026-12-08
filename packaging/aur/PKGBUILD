@@ -1,0 +1,17 @@
+# Maintainer: Armen Yagisvalli <rashchedrin@users.noreply.github.com>
+pkgname=sigcurl
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Verified and witnessed replacements for curl | sh"
+arch=('any')
+url="https://github.com/rashchedrin/sigcurl_witcurl"
+license=('unknown') # until a license is chosen
+depends=('nodejs>=20' 'bubblewrap')
+optdepends=('shellcheck: lint scripts before they run')
+source=("$url/releases/download/v$pkgver/sigcurl-$pkgver.tar.gz")
+sha256sums=('FILL_FROM_RELEASE_SHA256SUMS')
+
+package() {
+  cd "sigcurl-$pkgver"
+  make install DESTDIR="$pkgdir" PREFIX=/usr
+}

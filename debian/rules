@@ -1,0 +1,15 @@
+#!/usr/bin/make -f
+%:
+	dh $@
+
+# the release tarball ships dist/ prebuilt: building it needs Node 23.2+,
+# newer than the nodejs some distributions carry
+override_dh_auto_build:
+	test -f dist/bin/sigcurl || $(MAKE) build
+
+override_dh_auto_install:
+	$(MAKE) install DESTDIR=$(CURDIR)/debian/sigcurl PREFIX=/usr
+
+# the suite needs user namespaces for bubblewrap, which build chroots lack;
+# CI runs it on every push instead
+override_dh_auto_test:

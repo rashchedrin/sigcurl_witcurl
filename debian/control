@@ -1,0 +1,19 @@
+Source: sigcurl
+Section: net
+Priority: optional
+Maintainer: Armen Yagisvalli <rashchedrin@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.0
+Homepage: https://github.com/rashchedrin/sigcurl_witcurl
+Rules-Requires-Root: no
+
+Package: sigcurl
+Architecture: all
+Depends: ${misc:Depends}, nodejs (>= 20), bubblewrap
+Recommends: shellcheck
+Description: verified and witnessed replacements for curl | sh
+ sigcurl runs a script only when its author signed it and several public
+ record servers agree on it. witcurl runs a script from a site that only
+ offers curl | sh only when a pool of witness servers downloaded the very
+ same bytes and recorded it. Both run scripts in a bubblewrap sandbox.
+ The decision to run is made by a small core whose laws are proven in Bend2.

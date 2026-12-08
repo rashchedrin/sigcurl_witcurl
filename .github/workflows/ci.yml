@@ -1,0 +1,45 @@
+# Every push: the test suite, and the laws (Bend2 checker + core.mjs
+# reproducibility). Actions are pinned by commit, tools by hash.
+name: ci
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap shellcheck
+      # Ubuntu 24.04 restricts unprivileged user namespaces; bubblewrap needs them
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: make check
+      - run: make build && dist/bin/sigcurl help >/dev/null && dist/bin/witcurl help >/dev/null
+
+  laws:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Bend2 at the pinned commit, Bun from npm checked by integrity (see INSTALL.md)
+        run: |
+          mkdir -p ~/apps/bend2/src ~/apps/bend2/toolchain/bun-1.4.5
+          cd ~/apps/bend2/src
+          git init -q && git remote add origin https://github.com/bendlang/bend
+          git fetch -q --depth 1 origin 7ac3ae514b9b3f7caf9ba579e3a3fab012072554
+          git checkout -q FETCH_HEAD
+          cd ~/apps/bend2/toolchain
+          npm pack @oven/bun-linux-x64@1.4.5 --silent
+          echo "0c72edca57b0cbf0a07a242daf0ea8ea96711827f042b80a1c383ce1cc51c771  oven-bun-linux-x64-1.4.5.tgz" | sha256sum -c -
+          tar -xzf oven-bun-linux-x64-1.4.5.tgz -C bun-1.4.5
+      - name: Laws (Bend2 checker) and core.mjs matches core.bend
+        run: |
+          B="$HOME/apps/bend2/toolchain/bun-1.4.5/package/bin/bun --no-env-file $HOME/apps/bend2/src/bend2/main.ts"
+          BEND_NO_TELEMETRY=1 $B laws/PROOF.bend
+          BEND_NO_TELEMETRY=1 $B laws/core.bend -o /tmp/core.mjs
+          cmp /tmp/core.mjs laws/core.mjs

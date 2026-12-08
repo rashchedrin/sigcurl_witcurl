@@ -61,6 +61,26 @@ through. So do record servers that collude, and an attacker who stole the
 author's main key. The full list is in
 [docs/DESIGN.md](docs/DESIGN.md#threat-model).
 
+## Status
+
+**Working prototype (v0.1.0, not released yet).** Everything below runs on
+one machine. Nothing has been deployed for real users.
+
+**Done**
+- sigcurl: signed releases, key rotation and revocation, withdrawing a release, lockfiles, moderators with reputation.
+- witcurl: witness servers, a check that everyone got the same bytes, settling time against quick swaps, local evidence with `witcurl prove`.
+- Both: sandbox, ShellCheck, rewriting nested `curl | sh` at every level, abuse limits on the servers.
+- 15 proven laws (Bend2, rechecked by the Lean-proven kernel) and 63 tests.
+- Packaging written for `.deb`, PPA, Snap, Homebrew, AUR and Nix, plus CI and signed releases. See [docs/PACKAGING.md](docs/PACKAGING.md).
+
+**Still to do**
+- **Choose a license.** Nothing can be distributed without one.
+- **Run real record and witness servers**, at least two, operated by different people, and ship them as the default list. Today you start your own (`sigcurl node`).
+- **First release** (`v0.1.0` tag), then publish to the package managers. Those steps need accounts: Launchpad, Snap Store, a Homebrew tap, AUR, nixpkgs.
+- **Run the CI on GitHub** and test the packages on Node 20 and 22. So far everything was tested on Node 26 only.
+- **An outside security review** of the TypeScript shell. The laws cover the decision core, not the code that feeds it.
+- **Small gaps:** a download saved to a file and run later (`curl -o x && sh x`) is not rewritten; a Windows or macOS sandbox.
+
 ## Try it
 
 ```bash
@@ -73,4 +93,4 @@ author's main key. The full list is in
 
 Put `bin/` on your `PATH` to get the `sigcurl` and `witcurl` commands.
 
-**More:** [design, guarantees and threat model](docs/DESIGN.md) · [how Bend2 was installed without `curl | sh`](INSTALL.md)
+**More:** [design, guarantees and threat model](docs/DESIGN.md) · [packaging and distribution](docs/PACKAGING.md) · [how Bend2 was installed without `curl | sh`](INSTALL.md)

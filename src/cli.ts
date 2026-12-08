@@ -2,6 +2,8 @@
 // its publisher published exactly these bytes. Usage: sigcurl help.
 
 import * as fs from "node:fs";
+
+import { isMain } from "./main.ts";
 import * as path from "node:path";
 
 import { generateKey, isHex, keyId, type KeyPair } from "./crypto.ts";
@@ -305,7 +307,8 @@ export async function main(argv: string[]): Promise<number> {
   }
 }
 
-if (import.meta.main) {
+// run as a program (not imported by a test); import.meta.main needs Node 24
+if (isMain(import.meta.url)) {
   main(process.argv.slice(2)).then(
     (code) => process.exit(code),
     (err) => {

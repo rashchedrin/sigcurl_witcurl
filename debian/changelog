@@ -1,0 +1,5 @@
+sigcurl (0.1.0-1) unstable; urgency=medium
+
+  * First release: sigcurl and witcurl.
+
+ -- Armen Yagisvalli <rashchedrin@users.noreply.github.com>  Tue, 08 Dec 2026 20:00:00 +0000

@@ -5,3 +5,7 @@ node_modules/
 *.key.json
 /root.json
 /sign.json
+dist/
+sigcurl-*.tar.gz
+*.deb
+.rel/

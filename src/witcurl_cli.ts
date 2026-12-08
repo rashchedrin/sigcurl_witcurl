@@ -2,6 +2,8 @@
 
 import * as fs from "node:fs";
 
+import { isMain } from "./main.ts";
+
 import { isHex, keyId, type KeyPair } from "./crypto.ts";
 import { Home, syncLog } from "./client.ts";
 import { witcurl, mark, moderators, prove, rate, reputation, setModerators, type WitcurlResult } from "./witcurl.ts";
@@ -168,7 +170,8 @@ export async function main(argv: string[]): Promise<number> {
   }
 }
 
-if (import.meta.main) {
+// run as a program (not imported by a test); import.meta.main needs Node 24
+if (isMain(import.meta.url)) {
   main(process.argv.slice(2)).then(
     (code) => process.exit(code),
     (err) => {

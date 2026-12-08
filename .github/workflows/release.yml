@@ -1,0 +1,31 @@
+# On a v* tag: the release tarball (with prebuilt dist/), the .deb, their
+# SHA256SUMS, and a signed build-provenance attestation (Sigstore), so a
+# user or packager can check every byte came from this repository's CI.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: test "v$(cat VERSION)" = "$GITHUB_REF_NAME"
+      - run: make dist-tarball && tools/build-deb.sh
+      - run: sha256sum sigcurl-*.tar.gz sigcurl_*_all.deb > SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            sigcurl-*.tar.gz
+            sigcurl_*_all.deb
+      - run: gh release create "$GITHUB_REF_NAME" sigcurl-*.tar.gz sigcurl_*_all.deb SHA256SUMS --title "$GITHUB_REF_NAME" --notes "Verify: sha256sum -c SHA256SUMS; gh attestation verify <file> --repo $GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

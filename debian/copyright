@@ -1,0 +1,9 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: sigcurl
+Source: https://github.com/rashchedrin/sigcurl_witcurl
+
+Files: *
+Copyright: 2026 Armen Yagisvalli
+License: TBD
+ The license is not chosen yet; see docs/PACKAGING.md. Nothing may be
+ uploaded to a distribution until it is.

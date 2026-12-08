@@ -7,10 +7,10 @@ import assert from "node:assert/strict";
 import * as Core from "../src/core.ts";
 import type { KeyOp } from "../src/events.ts";
 
-const NAMES = ["sig", "incl", "quorum", "trusted", "key", "hash", "fresh", "lock", "ver", "live"] as const;
+const NAMES = ["sig", "incl", "quorum", "trusted", "key", "hash", "fresh", "lock", "ver", "live", "clean"] as const;
 
-test("decide runs exactly when all ten checks pass, else names the first failure", () => {
-  for (let m = 0; m < 1024; m++) {
+test("decide runs exactly when all eleven checks pass, else names the first failure", () => {
+  for (let m = 0; m < 2048; m++) {
     const c = Object.fromEntries(NAMES.map((k, i) => [k, ((m >> i) & 1) === 1])) as Core.Checks;
     const v = Core.decide(c);
     const first = NAMES.findIndex((k) => !c[k]);

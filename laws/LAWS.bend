@@ -16,8 +16,9 @@ import ./SPEC.bend as Spec
 
 # LAW: the core answers Run exactly when every check passed: signature,
 # log inclusion, quorum of logs, trusted publisher, active key, content
-# hash, fresh and consistent log views, lockfile, no rollback, and the
-# release not withdrawn by its publisher
+# hash, fresh and consistent log views, lockfile, no rollback, the
+# release not withdrawn by its publisher, and not flagged by a moderator
+# the user trusts
 law verify_before_exec:
   for sig: Bool
   for incl: Bool
@@ -29,9 +30,10 @@ law verify_before_exec:
   for lock: Bool
   for ver: Bool
   for live: Bool
-  {Spec.is_run(Core.decide(sig, incl, quorum, trusted, key, hash, fresh, lock, ver, live))
+  for clean: Bool
+  {Spec.is_run(Core.decide(sig, incl, quorum, trusted, key, hash, fresh, lock, ver, live, clean))
     == Bool.and(sig, Bool.and(incl, Bool.and(quorum, Bool.and(trusted,
-       Bool.and(key, Bool.and(hash, Bool.and(fresh, Bool.and(lock, Bool.and(ver, live)))))))))
+       Bool.and(key, Bool.and(hash, Bool.and(fresh, Bool.and(lock, Bool.and(ver, Bool.and(live, clean))))))))))
     : Bool}
 
 # Withdrawal is forever (runs)
@@ -149,3 +151,13 @@ law trusted_flag_blocks:
   for +trusted: List<&2, Nat>
   for inm: {Core.mem(m, trusted) == True{} : Bool}
   {Core.flagged(List.append(&2, Core.Mark, before, Core.Mark{m, True{}} <> after), trusted) == True{} : Bool}
+
+# Rate limits (runs)
+# ------------------
+
+# LAW: however many requests arrive, a window never admits more than its
+# budget: one flood cannot buy more than its share
+law window_bound:
+  for +k: Nat
+  for +budget: Nat
+  Spec.LE(Core.window(k, budget, 0n), budget)

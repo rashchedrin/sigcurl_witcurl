@@ -71,7 +71,7 @@ before(async () => {
   for (const k of ["plain", "again", "targeted", "liar", "unendorsed", "modded", "rep"]) mode.set(k, "none");
   mode.set("targeted", "client");
   mode.set("liar", "first-node");
-  for (let i = 0; i < 3; i++) nodes.push(new LogNode(path.join(tmp, `log${i}`), [], true));
+  for (let i = 0; i < 3; i++) nodes.push(new LogNode(path.join(tmp, `log${i}`), [], { allowPrivate: true, powBits: 8, limitScale: 1000 }));
   const urls: string[] = [];
   for (const n of nodes) {
     const s = await n.listen(0, "127.0.0.1", 0);

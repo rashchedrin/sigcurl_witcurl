@@ -9,8 +9,9 @@ import { Home, readLock, resolve, writeLock, type Resolution } from "./client.ts
 import { LogNode, type Peer } from "./node.ts";
 import * as Pub from "./publisher.ts";
 import { lintGate, lintMode } from "./lint.ts";
+import * as LcurlCli from "./lcurl_cli.ts";
 import { runSandboxed } from "./sandbox.ts";
-import type { PublishBody } from "./events.ts";
+import { seal, type PublishBody, type TakedownBody } from "./events.ts";
 
 const HELP = `dcurl: a verified replacement for curl | sh
 
@@ -32,8 +33,14 @@ Client:
       --ro <dir>       bind <dir> read-only (repeatable)
   dcurl lock <name>[@<v>]                verify, then pin it in ./dcurl.lock
   Common: --lock <file> (default ./dcurl.lock when present)
+          --min-reputation <n>  also count moderators your moderators rate >= n
           --lint off|warn|strict  ShellCheck before cat/run/verify (default warn;
                    strict refuses errors and warnings). It finds bugs, not malice.
+
+Moderators (shared with lcurl):
+  dcurl mod trust <pubkey> [label] | untrust <pubkey> | list
+  dcurl mark <sha256> malicious|clean --key <mod.json> [--note text]
+  dcurl rate <moderator-pubkey> <-1|0|1> --key <you.json>
 
 Publisher:
   dcurl keygen <out.json>                a new Ed25519 key pair
@@ -46,6 +53,9 @@ Publisher:
 Log node:
   dcurl node --dir <dir> --port <p> [--host 127.0.0.1] [--peer <url>=<pubkey>]... [--gossip-ms 10000]
              [--allow-private-targets 1]   (lcurl may witness private addresses: tests only)
+             [--pow-bits 20] [--max-blob-mb 16] [--disk-quota-gb 10] [--publisher-quota-mb 512]
+  dcurl takedown <sha256> --node-dir <dir> --node <url> --reason <text>
+                                         operator: drop bytes from your mirror, in public
 
 Environment: DCURL_HOME (default ~/.config/dcurl).`;
 
@@ -110,6 +120,7 @@ function report(r: Resolution): void {
     console.error(`       publisher ${b.publisher}`);
   }
   if (r.event) for (const [k, v] of Object.entries(r.checks)) console.error(`  ${v ? "ok  " : "FAIL"} ${k}`);
+  for (const m of r.marks) console.error(`  mark ${m.malicious ? "MALICIOUS" : "clean"} by ${keyId(m.moderator).slice(0, 16)}${m.trusted ? " (trusted)" : ""}${m.note ? ": " + m.note : ""}`);
   for (const n of r.notes) console.error(`  note: ${n}`);
   if (!r.event) console.error(`dcurl: REFUSED: no verifiable release of ${r.name}`);
   else console.error(r.verdict.run ? "dcurl: VERIFIED" : `dcurl: REFUSED: ${r.verdict.reason}`);
@@ -118,7 +129,8 @@ function report(r: Resolution): void {
 async function verified(home: Home, a: Args): Promise<Resolution> {
   const t = target(a.pos[1]);
   const lf = lockFile(a);
-  const r = await resolve(home, t.name, { version: t.version, content: t.content, lock: lf ? readLock(lf) : undefined });
+  const min = flag(a, "min-reputation");
+  const r = await resolve(home, t.name, { version: t.version, content: t.content, lock: lf ? readLock(lf) : undefined, minReputation: min === undefined ? undefined : Number(min) });
   report(r);
   return r;
 }
@@ -228,6 +240,23 @@ export async function main(argv: string[]): Promise<number> {
       console.log(`published ${b.name}@${b.version} sha256 ${b.content}`);
       return 0;
     }
+    case "takedown": {
+      // signed with the node's own key, logged like any entry
+      const content = a.pos[1];
+      if (!isHex(content, 32)) throw new Error("dcurl takedown <sha256> --node-dir <dir> --node <url> --reason <text>");
+      const key = loadKey(path.join(need(a, "node-dir"), "log-key.json"));
+      const body: TakedownBody = { kind: "takedown", content, reason: need(a, "reason"), signer: key.pub, time: Date.now() };
+      const r = await fetch(`${need(a, "node")}/v1/submit`, { method: "POST", body: JSON.stringify(seal(body, key.priv)), headers: { "content-type": "application/json" } });
+      const j = (await r.json()) as { error?: string };
+      if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`);
+      console.log(`took down ${content}; the takedown is logged`);
+      return 0;
+    }
+    case "mod":
+    case "mark":
+    case "rate":
+      // the same moderator commands as lcurl's, on the same logs
+      return LcurlCli.main(argv);
     case "withdraw": {
       const t = target(a.pos[1]);
       if (t.version === undefined) throw new Error("dcurl withdraw <name>@<version>");
@@ -241,7 +270,15 @@ export async function main(argv: string[]): Promise<number> {
         return { url: p.slice(0, i).replace(/\/$/, ""), key: p.slice(i + 1) };
       });
       // --allow-private-targets 1: let lcurl witness private addresses (tests, LANs only)
-      const n = new LogNode(path.resolve(need(a, "dir")), peers, flag(a, "allow-private-targets") === "1");
+      const num = (k: string, scale: number) => (flag(a, k) === undefined ? undefined : Number(flag(a, k)) * scale);
+      const opts = Object.fromEntries(Object.entries({
+        allowPrivate: flag(a, "allow-private-targets") === "1",
+        powBits: num("pow-bits", 1),
+        maxBlob: num("max-blob-mb", 1 << 20),
+        diskQuota: num("disk-quota-gb", 1 << 30),
+        publisherQuota: num("publisher-quota-mb", 1 << 20),
+      }).filter(([, v]) => v !== undefined));
+      const n = new LogNode(path.resolve(need(a, "dir")), peers, opts);
       const port = Number(need(a, "port"));
       await n.listen(port, flag(a, "host") ?? "127.0.0.1", Number(flag(a, "gossip-ms") ?? 10_000));
       console.log(`dcurl log ${n.id}\n  key ${n.key.pub}\n  at  http://${flag(a, "host") ?? "127.0.0.1"}:${port}`);

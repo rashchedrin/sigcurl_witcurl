@@ -6,6 +6,11 @@
 //    URL next to `| sh` or `| bash`. lcurl is not a free fetch-anything proxy.
 //  - Each URL is fetched at most once per window per node, however many
 //    clients ask; each host at most HOST_PER_HOUR times an hour.
+//  - Redirects stay on the same host, so an endorsed page on one site
+//    cannot point the network at another.
+//  - The whole node fetches at most GLOBAL_PER_HOUR scripts an hour and
+//    MAX_INFLIGHT at a time; a host that does not endorse a URL is not
+//    asked again for ten minutes.
 //  - Size and time are capped.
 
 import * as dns from "node:dns";
@@ -13,13 +18,19 @@ import * as http from "node:http";
 import * as https from "node:https";
 import * as net from "node:net";
 
+import { Limiter } from "./limits.ts";
+
 export const MAX_SCRIPT = 5 * 1024 * 1024;
 export const MAX_PAGE = 2 * 1024 * 1024;
 export const WINDOW_MS = 60_000;
 export const HOST_PER_HOUR = 30;
 export const ENDORSE_TTL_MS = 24 * 3600_000;
+export const NEGATIVE_TTL_MS = 10 * 60_000;
+export const PAGE_TTL_MS = 5 * 60_000;
+export const GLOBAL_PER_HOUR = 600;
+export const MAX_INFLIGHT = 8;
 
-export type FetchOpts = { allowPrivate?: boolean; userAgent?: string; max?: number };
+export type FetchOpts = { allowPrivate?: boolean; userAgent?: string; max?: number; sameHost?: boolean };
 
 export function isPrivate(ip: string): boolean {
   if (net.isIPv4(ip)) {
@@ -55,7 +66,9 @@ export async function guardedGet(url: string, o: FetchOpts = {}): Promise<{ url:
     if (net.isIP(u.hostname.replace(/^\[|\]$/g, "")) && isPrivate(u.hostname.replace(/^\[|\]$/g, "")) && !o.allowPrivate) throw new Error(`refusing private address ${u.hostname}`);
     const r = await get1(u, o);
     if (r.status >= 300 && r.status < 400 && r.location) {
-      u = new URL(r.location, u);
+      const next = new URL(r.location, u);
+      if (o.sameHost && next.host !== u.host) throw new Error(`redirect to another host (${next.host}) refused`);
+      u = next;
       continue;
     }
     if (r.status !== 200) throw new Error(`${u.href}: HTTP ${r.status}`);
@@ -90,9 +103,9 @@ function get1(u: URL, o: FetchOpts): Promise<{ status: number; location?: string
 export function endorses(page: string, url: string): boolean {
   const u = new URL(url);
   const forms = new Set([url, u.href, u.host + u.pathname + u.search, u.pathname + u.search].filter((s) => s.length > 1));
-  const lines = page.replace(/<[^>]*>/g, " ").replace(/&amp;/g, "&").replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"').split(/\n/);
+  const lines = page.slice(0, MAX_PAGE).replace(/<[^>]*>/g, " ").replace(/&amp;/g, "&").replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"').split(/\n/);
   const pipe = /\|\s*(sudo\s+(-\S+\s+)*)?(env\s+\S+\s+)*(sh|bash|zsh|dash|ksh)\b/;
-  return lines.some((l) => pipe.test(l) && /\b(curl|wget|fetch)\b/.test(l) && [...forms].some((f) => l.includes(f)));
+  return lines.some((l) => l.length <= 4096 && pipe.test(l) && /\b(curl|wget|fetch)\b/.test(l) && [...forms].some((f) => l.includes(f)));
 }
 
 export class WitnessDesk {
@@ -100,7 +113,10 @@ export class WitnessDesk {
   now: () => number = Date.now;
   private recent = new Map<string, { at: number; p: Promise<{ body: Buffer; at: number }> }>();
   private endorsed = new Map<string, number>();
-  private hostHits = new Map<string, number[]>();
+  private refused = new Map<string, number>(); // url -> when the host did not endorse it
+  private pages = new Map<string, { body: string; at: number }>();
+  private limiter = new Limiter();
+  private inflight = 0;
   fetches = 0; // how many times this node actually fetched a script
 
   constructor(allowPrivate = false) {
@@ -109,28 +125,38 @@ export class WitnessDesk {
 
   private async checkEndorsed(url: string, page: string | undefined): Promise<void> {
     const u = new URL(url);
-    const key = url;
+    const key = url + " " + (page ?? "/");
     const t = this.endorsed.get(key);
     if (t !== undefined && this.now() - t < ENDORSE_TTL_MS) return;
+    const no = this.refused.get(key);
+    if (no !== undefined && this.now() - no < NEGATIVE_TTL_MS) throw new Error(`${u.host} does not tell users to pipe ${url} into a shell; lcurl will not fetch it`);
     const pages = page ? [page] : [`${u.protocol}//${u.host}/`];
     for (const p of pages) {
       if (new URL(p).host !== u.host) throw new Error("the page must be on the script's own host");
-      this.hit(u.host);
-      const { body } = await guardedGet(p, { allowPrivate: this.allowPrivate, max: MAX_PAGE });
-      if (endorses(body.toString("utf8"), url)) {
+      // one fetch of a page serves every URL checked against it for a while
+      let text = this.pages.get(p);
+      if (!text || this.now() - text.at > PAGE_TTL_MS) {
+        this.hit(u.host);
+        const { body } = await guardedGet(p, { allowPrivate: this.allowPrivate, max: MAX_PAGE, sameHost: true });
+        text = { body: body.toString("utf8"), at: this.now() };
+        this.pages.set(p, text);
+        if (this.pages.size > 10_000) this.pages.clear();
+      }
+      if (endorses(text.body, url)) {
         this.endorsed.set(key, this.now());
         return;
       }
     }
+    this.refused.set(key, this.now());
+    if (this.refused.size > 100_000) this.refused.clear();
     throw new Error(`${u.host} does not tell users to pipe ${url} into a shell; lcurl will not fetch it`);
   }
 
+  // every outbound request counts against its host and the whole node
   private hit(host: string): void {
-    const t = this.now();
-    const hs = (this.hostHits.get(host) ?? []).filter((x) => t - x < 3600_000);
-    if (hs.length >= HOST_PER_HOUR) throw new Error(`rate limit for ${host}`);
-    hs.push(t);
-    this.hostHits.set(host, hs);
+    this.limiter.now = this.now;
+    if (!this.limiter.take(`host:${host}`, { budget: HOST_PER_HOUR, windowMs: 3600_000 })) throw new Error(`rate limit for ${host}`);
+    if (!this.limiter.take("global", { budget: GLOBAL_PER_HOUR, windowMs: 3600_000 })) throw new Error("this node's hourly fetch budget is spent");
   }
 
   // the bytes at url, fetched at most once per window by this node
@@ -139,12 +165,18 @@ export class WitnessDesk {
     const t = this.now();
     const r = this.recent.get(url);
     if (r && t - r.at < WINDOW_MS) return r.p;
+    if (this.inflight >= MAX_INFLIGHT) throw new Error("this node is busy fetching; try again shortly");
+    this.inflight++;
     const p = (async () => {
-      await this.checkEndorsed(url, page);
-      this.hit(new URL(url).host);
-      this.fetches++;
-      const { body } = await guardedGet(url, { allowPrivate: this.allowPrivate });
-      return { body, at: this.now() };
+      try {
+        await this.checkEndorsed(url, page);
+        this.hit(new URL(url).host);
+        this.fetches++;
+        const { body } = await guardedGet(url, { allowPrivate: this.allowPrivate, sameHost: true });
+        return { body, at: this.now() };
+      } finally {
+        this.inflight--;
+      }
     })();
     this.recent.set(url, { at: t, p });
     p.catch(() => this.recent.delete(url));

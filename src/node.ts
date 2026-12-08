@@ -2,6 +2,19 @@
 // a content-addressed blob mirror, and a gossip peer. A node's own checks
 // on submit only keep its log tidy; clients trust none of them and verify
 // everything again from the entries.
+//
+// Abuse limits, so a node is neither a free file host nor a flood target:
+//  - every client address gets a budget of reads, writes and witness asks
+//    per minute (the windows are the Bend core's, see src/limits.ts);
+//  - entries are small (8 KB), blobs capped (16 MB) and only stored for a
+//    publisher with quota left, the whole store capped by a disk quota;
+//  - a blob is served only once a logged event names it, as a download,
+//    never as a web page; an upload nobody publishes is deleted after an
+//    hour, lcurl evidence after 90 days unless a moderator marked it;
+//  - free-to-make entries (new publishers, verdicts, ratings) carry proof
+//    of work;
+//  - the operator can take bytes down: the takedown is itself a logged,
+//    signed entry, so removal is public and the history stays intact.
 
 import * as fs from "node:fs";
 import * as http from "node:http";
@@ -9,11 +22,42 @@ import * as path from "node:path";
 
 import { generateKey, isHex, keyId, sha256hex, type KeyPair } from "./crypto.ts";
 import * as Core from "./core.ts";
-import { entryBytes, entryHash, replayKeys, seal, shapeError, signSTH, sigOk, sthOk, type Envelope, type KeyBody, type PublishBody, type STH, type WitnessBody } from "./events.ts";
+import { entryBytes, entryHash, replayKeys, seal, shapeError, signSTH, sigOk, sthOk, type Envelope, type PublishBody, type STH, type TakedownBody, type WitnessBody } from "./events.ts";
+import { readCapped } from "./client.ts";
+import { Limiter, type Limit } from "./limits.ts";
+import { DEFAULT_POW_BITS, needsPow, powOk } from "./pow.ts";
 import { WitnessDesk } from "./witness.ts";
 import * as M from "./merkle.ts";
 
-export const MAX_BLOB = 64 * 1024 * 1024;
+export const MAX_ENTRY = 8 * 1024;
+
+export type NodeOpts = {
+  allowPrivate: boolean; // lcurl may witness private addresses (tests only)
+  powBits: number;
+  maxBlob: number;
+  diskQuota: number; // all blobs together
+  publisherQuota: number; // all of one publisher's releases together
+  orphanTtlMs: number; // an uploaded blob nobody published
+  evidenceTtlMs: number; // lcurl's copy of a witnessed script
+  limitScale: number; // multiplies every per-client budget (tests raise it)
+};
+
+export const DEFAULTS: NodeOpts = {
+  allowPrivate: false,
+  powBits: DEFAULT_POW_BITS,
+  maxBlob: 16 * 1024 * 1024,
+  diskQuota: 10 * 1024 ** 3,
+  publisherQuota: 512 * 1024 ** 2,
+  orphanTtlMs: 3600_000,
+  evidenceTtlMs: 90 * 24 * 3600_000,
+  limitScale: 1,
+};
+
+// per client address, per minute
+const READS: Limit = { budget: 1200, windowMs: 60_000 };
+const WRITES: Limit = { budget: 60, windowMs: 60_000 };
+const WITNESS: Limit = { budget: 20, windowMs: 60_000 };
+const BLOB_MB: Limit = { budget: 512, windowMs: 60_000 }; // megabytes served
 
 export type Peer = { url: string; key: string };
 
@@ -23,23 +67,34 @@ export class LogNode {
   dir: string;
   key: KeyPair;
   id: string;
+  opts: NodeOpts;
   entries: Envelope[] = [];
-  leaves: Buffer[] = [];
+  tree = new M.Tree();
+  sigs = new Set<string>();
   names = new Map<string, number[]>();
   publishers = new Map<string, number[]>();
   witnessed = new Map<string, number[]>(); // url -> witness entries
   judged = new Map<string, number[]>(); // content hash -> verdict entries
   rated = new Map<string, number[]>(); // moderator -> rating entries
   withdrawn = new Map<string, number[]>(); // name -> withdraw entries
+  published = new Set<string>(); // content hashes some publish event names
+  evidence = new Map<string, number>(); // content hash -> time first witnessed
+  taken = new Set<string>(); // content hashes this operator took down
+  used = new Map<string, number>(); // publisher -> bytes of its releases
+  uploads = new Map<string, number>(); // unpublished blob -> upload time
+  bytes = 0; // all blobs on disk
   desk: WitnessDesk;
+  limiter = new Limiter();
   peers: Peer[];
   seen = new Map<string, STH[]>(); // signed heads of every known log, ours included
+  checked = new Set<string>(); // head pairs already compared
   equivocations: Equivocation[] = [];
   head: STH | null = null;
   now: () => number = Date.now;
 
-  constructor(dir: string, peers: Peer[] = [], allowPrivate = false) {
-    this.desk = new WitnessDesk(allowPrivate);
+  constructor(dir: string, peers: Peer[] = [], opts: Partial<NodeOpts> | boolean = {}) {
+    this.opts = { ...DEFAULTS, ...(typeof opts === "boolean" ? { allowPrivate: opts } : opts) };
+    this.desk = new WitnessDesk(this.opts.allowPrivate);
     this.dir = dir;
     this.peers = peers;
     fs.mkdirSync(path.join(dir, "blobs"), { recursive: true });
@@ -47,26 +102,53 @@ export class LogNode {
     if (!fs.existsSync(kf)) fs.writeFileSync(kf, JSON.stringify(generateKey()), { mode: 0o600 });
     this.key = JSON.parse(fs.readFileSync(kf, "utf8"));
     this.id = keyId(this.key.pub);
+    const blobs = path.join(dir, "blobs");
+    for (const f of fs.readdirSync(blobs)) this.bytes += fs.statSync(path.join(blobs, f)).size;
     const ef = path.join(dir, "entries.jsonl");
     if (fs.existsSync(ef)) {
       for (const line of fs.readFileSync(ef, "utf8").split("\n")) if (line) this.index(JSON.parse(line));
     }
+    // blobs on disk that no entry names are uploads waiting to be published
+    for (const f of fs.readdirSync(blobs)) {
+      if (isHex(f, 32) && !this.published.has(f) && !this.evidence.has(f)) this.uploads.set(f, fs.statSync(path.join(blobs, f)).mtimeMs);
+    }
+  }
+
+  get leaves(): Buffer[] {
+    return this.tree.leaves;
   }
 
   private index(e: Envelope): void {
     const i = this.entries.length;
     this.entries.push(e);
-    this.leaves.push(M.leafHash(entryBytes(e)));
+    this.tree.push(M.leafHash(entryBytes(e)));
+    this.sigs.add(e.sig);
     const b = e.body;
+    if (b.kind === "publish") {
+      this.published.add(b.content);
+      this.uploads.delete(b.content);
+      this.used.set(b.publisher, (this.used.get(b.publisher) ?? 0) + b.size);
+    }
+    if (b.kind === "witness" && !this.evidence.has(b.content)) {
+      this.evidence.set(b.content, b.time);
+      this.uploads.delete(b.content);
+    }
+    if (b.kind === "takedown" && b.signer === this.key.pub) {
+      this.taken.add(b.content);
+      this.unlink(b.content);
+    }
     const [map, k] =
       b.kind === "publish" ? [this.names, b.name]
       : b.kind === "key" ? [this.publishers, b.publisher]
       : b.kind === "witness" ? [this.witnessed, b.url]
       : b.kind === "verdict" ? [this.judged, b.content]
       : b.kind === "withdraw" ? [this.withdrawn, b.name]
-      : [this.rated, b.moderator];
-    if (!map.has(k)) map.set(k, []);
-    map.get(k)!.push(i);
+      : b.kind === "rating" ? [this.rated, b.moderator]
+      : [null, ""];
+    if (map) {
+      if (!map.has(k)) map.set(k, []);
+      map.get(k)!.push(i);
+    }
     this.head = null;
   }
 
@@ -77,13 +159,20 @@ export class LogNode {
   check(e: Envelope): string | null {
     const shape = shapeError(e);
     if (shape) return shape;
+    if (entryBytes(e).length > MAX_ENTRY) return "entry too large";
     if (!sigOk(e)) return "bad signature";
+    if (this.sigs.has(e.sig)) return "already logged";
+    if (needsPow(e) && !powOk(e, this.opts.powBits)) return `needs proof of work (${this.opts.powBits} bits)`;
     const b = e.body;
     if (b.kind === "witness") {
       // a witness from this node or a known peer: the network keeps every
       // node's testimony, not just its own
       if (b.signer !== this.key.pub && !this.peers.some((p) => p.key === b.signer)) return "witness from an unknown node";
-      if (this.entries.some((x) => x.sig === e.sig)) return "already logged";
+      return null;
+    }
+    if (b.kind === "takedown") {
+      // our operator's takedowns, and peers' for the record
+      if (b.signer !== this.key.pub && !this.peers.some((p) => p.key === b.signer)) return "takedown from an unknown node";
       return null;
     }
     if (b.kind === "withdraw") {
@@ -94,13 +183,9 @@ export class LogNode {
       if (sid === undefined || !Core.keyActive(ks.ops, sid)) return "signer key is not active";
       const rel = (this.names.get(b.name) ?? []).map((i) => this.entries[i]).find((x) => entryHash(x) === b.event);
       if (!rel || (rel.body as PublishBody).publisher !== b.publisher) return "no such release of this publisher";
-      if (this.entries.some((x) => x.sig === e.sig)) return "already logged";
       return null;
     }
-    if (b.kind === "verdict" || b.kind === "rating") {
-      if (this.entries.some((x) => x.sig === e.sig)) return "already logged";
-      return null;
-    }
+    if (b.kind === "verdict" || b.kind === "rating") return null;
     if (b.kind === "key") {
       const hist = (this.publishers.get(b.publisher) ?? []).map((i) => this.entries[i]);
       try {
@@ -122,6 +207,8 @@ export class LogNode {
     const lastIdx = this.names.get(b.name)?.at(-1);
     const prev = lastIdx === undefined ? null : entryHash(this.entries[lastIdx]);
     if (b.prev !== prev) return "prev does not name this name's last event";
+    if (this.taken.has(b.content)) return "these bytes were taken down by this log's operator";
+    if ((this.used.get(b.publisher) ?? 0) + b.size > this.opts.publisherQuota) return "publisher storage quota exceeded";
     const blob = this.blobPath(b.content);
     if (!fs.existsSync(blob) || fs.statSync(blob).size !== b.size) return "upload the blob first";
     return null;
@@ -140,18 +227,61 @@ export class LogNode {
     return path.join(this.dir, "blobs", hash);
   }
 
+  private unlink(hash: string): void {
+    const f = this.blobPath(hash);
+    if (!fs.existsSync(f)) return;
+    this.bytes -= fs.statSync(f).size;
+    fs.rmSync(f);
+  }
+
+  private store(hash: string, data: Buffer): void {
+    if (this.taken.has(hash)) throw new Error("these bytes were taken down by this log's operator");
+    if (data.length > this.opts.maxBlob) throw new Error("blob too large");
+    if (fs.existsSync(this.blobPath(hash))) return;
+    if (this.bytes + data.length > this.opts.diskQuota) throw new Error("this log's storage is full");
+    fs.writeFileSync(this.blobPath(hash), data);
+    this.bytes += data.length;
+  }
+
   putBlob(hash: string, data: Buffer): void {
     if (sha256hex(data) !== hash) throw new Error("blob does not match its hash");
-    fs.writeFileSync(this.blobPath(hash), data);
+    this.store(hash, data);
+    if (!this.published.has(hash) && !this.evidence.has(hash)) this.uploads.set(hash, this.now());
+  }
+
+  // a blob may be served once a logged event names it, unless taken down
+  servable(hash: string): boolean {
+    return (this.published.has(hash) || this.evidence.has(hash)) && !this.taken.has(hash);
+  }
+
+  // deletes uploads nobody published, and old lcurl evidence nobody marked
+  gc(): string[] {
+    const t = this.now();
+    const gone: string[] = [];
+    for (const [h, at] of this.uploads) {
+      if (t - at > this.opts.orphanTtlMs && !this.published.has(h)) {
+        this.unlink(h);
+        this.uploads.delete(h);
+        gone.push(h);
+      }
+    }
+    for (const [h, at] of this.evidence) {
+      if (t - at > this.opts.evidenceTtlMs && !this.published.has(h) && !this.judged.has(h) && fs.existsSync(this.blobPath(h))) {
+        this.unlink(h);
+        gone.push(h);
+      }
+    }
+    return gone;
   }
 
   // lcurl: fetch url (at most once per window), keep the bytes as
   // evidence, and log a signed witness of what came back
   async witness(url: string, page?: string): Promise<{ witness: Envelope; index: number }> {
     if (typeof url !== "string" || url.length > 2048) throw new Error("bad url");
+    if (page !== undefined && (typeof page !== "string" || page.length > 2048)) throw new Error("bad page");
     const { body: data, at } = await this.desk.fetch(url, page);
     const content = sha256hex(data);
-    if (!fs.existsSync(this.blobPath(content))) fs.writeFileSync(this.blobPath(content), data);
+    if (!this.taken.has(content)) this.store(content, data);
     // one witness per (url, content, window): repeated asks get the logged one
     for (const i of [...(this.witnessed.get(url) ?? [])].reverse()) {
       const w = this.entries[i].body as WitnessBody;
@@ -162,6 +292,14 @@ export class LogNode {
     return { witness: this.entries[r.index], index: r.index };
   }
 
+  // the operator removes bytes from this mirror, in public
+  takedown(content: string, reason: string): Envelope {
+    const body: TakedownBody = { kind: "takedown", content, reason, signer: this.key.pub, time: this.now() };
+    const e = seal(body, this.key.priv);
+    this.submit(e);
+    return e;
+  }
+
   // Tree heads
   // ----------
 
@@ -170,14 +308,14 @@ export class LogNode {
   sth(): STH {
     const t = this.now();
     if (!this.head || this.head.size !== this.entries.length || t - this.head.time > 30_000) {
-      this.head = signSTH({ log: this.id, size: this.entries.length, root: M.rootOf(this.leaves).toString("hex"), time: t }, this.key.priv);
+      this.head = signSTH({ log: this.id, size: this.entries.length, root: this.tree.root().toString("hex"), time: t }, this.key.priv);
       this.remember(this.head);
     }
     return this.head;
   }
 
   rootAt(size: number): string {
-    return M.rootOf(this.leaves.slice(0, size)).toString("hex");
+    return this.tree.root(size).toString("hex");
   }
 
   // Gossip
@@ -206,9 +344,15 @@ export class LogNode {
     if (!pub || !sthOk(s, pub)) throw new Error("unknown log or bad signature");
     const found: Equivocation[] = [];
     for (const old of this.seen.get(s.log) ?? []) {
+      // each pair of heads is compared once, so replaying heads cannot
+      // make this node hammer a peer with proof requests
+      const pair = [old.size, old.root, s.size, s.root].join(":");
+      if (this.checked.has(pair)) continue;
       const why = await this.conflict(old, s);
+      if (!why) this.checked.add(pair);
       if (why) found.push({ log: s.log, a: old, b: s, why });
     }
+    if (this.checked.size > 100_000) this.checked.clear();
     this.remember(s);
     for (const f of found) {
       if (!this.equivocations.some((x) => x.a.sig === f.a.sig && x.b.sig === f.b.sig)) this.equivocations.push(f);
@@ -222,14 +366,15 @@ export class LogNode {
     if (lo.size === 0) return null;
     if (a.log === this.id) {
       // our own heads: we hold the leaves
+      if (hi.size > this.entries.length) return "head beyond our history";
       return this.rootAt(lo.size) === lo.root && this.rootAt(hi.size) === hi.root ? null : "head not in our history";
     }
     const url = this.logUrl(a.log);
     if (!url) return null;
     try {
-      const r = await fetch(`${url}/v1/proof/consistency?first=${lo.size}&second=${hi.size}`);
+      const r = await fetch(`${url}/v1/proof/consistency?first=${lo.size}&second=${hi.size}`, { signal: AbortSignal.timeout(15_000) });
       if (!r.ok) return null; // unreachable is not evidence
-      const { proof } = (await r.json()) as { proof: string[] };
+      const { proof } = JSON.parse((await readCapped(r, 64 << 20)).toString()) as { proof: string[] };
       const ok = M.verifyConsistency(lo.size, hi.size, Buffer.from(lo.root, "hex"), Buffer.from(hi.root, "hex"), proof.map((x) => Buffer.from(x, "hex")));
       return ok ? null : "heads are not consistent";
     } catch {
@@ -242,9 +387,9 @@ export class LogNode {
     const mine = this.sth();
     for (const p of this.peers) {
       try {
-        const r = await fetch(`${p.url}/v1/sth`);
-        if (r.ok) await this.ingest((await r.json()) as STH);
-        await fetch(`${p.url}/v1/gossip`, { method: "POST", body: JSON.stringify(mine), headers: { "content-type": "application/json" } });
+        const r = await fetch(`${p.url}/v1/sth`, { signal: AbortSignal.timeout(15_000) });
+        if (r.ok) await this.ingest(JSON.parse((await readCapped(r, 64 << 20)).toString()) as STH);
+        await fetch(`${p.url}/v1/gossip`, { method: "POST", body: JSON.stringify(mine), headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(15_000) });
       } catch {
         // a peer being down is normal
       }
@@ -256,8 +401,16 @@ export class LogNode {
 
   handler(): http.RequestListener {
     return (req, res) => {
-      this.route(req, res).catch((err) => send(res, 400, { error: (err as Error).message }));
+      this.route(req, res).catch((err) => send(res, (err as { status?: number }).status ?? 400, { error: (err as Error).message }));
     };
+  }
+
+  private limit(req: http.IncomingMessage, cls: string, l: Limit, cost = 1): void {
+    const who = req.socket.remoteAddress ?? "?";
+    const scaled = { budget: l.budget * this.opts.limitScale, windowMs: l.windowMs };
+    for (let i = 0; i < cost; i++) {
+      if (!this.limiter.take(`${cls}:${who}`, scaled)) throw Object.assign(new Error(`rate limit (${cls}); slow down`), { status: 429 });
+    }
   }
 
   private async route(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -268,8 +421,10 @@ export class LogNode {
       return v;
     };
     const p = u.pathname;
+    const write = req.method !== "GET";
+    this.limit(req, write ? "write" : "read", write ? WRITES : READS);
     if (req.method === "GET" && p === "/v1/sth") return send(res, 200, this.sth());
-    if (req.method === "GET" && p === "/v1/info") return send(res, 200, { log: this.id, key: this.key.pub, peers: this.peers });
+    if (req.method === "GET" && p === "/v1/info") return send(res, 200, { log: this.id, key: this.key.pub, peers: this.peers, powBits: this.opts.powBits });
     if (req.method === "GET" && p === "/v1/entries") {
       const start = q("start");
       const end = Math.min(q("end"), this.entries.length, start + 1000);
@@ -279,13 +434,13 @@ export class LogNode {
       const index = q("index");
       const size = q("size");
       if (size > this.entries.length || index >= size) throw new Error("out of range");
-      return send(res, 200, { proof: M.inclusionProof(index, this.leaves.slice(0, size)).map((x) => x.toString("hex")) });
+      return send(res, 200, { proof: this.tree.inclusion(index, size).map((x) => x.toString("hex")) });
     }
     if (req.method === "GET" && p === "/v1/proof/consistency") {
       const first = q("first");
       const second = q("second");
       if (second > this.entries.length || first > second) throw new Error("out of range");
-      const proof = first === 0 ? [] : M.consistencyProof(first, this.leaves.slice(0, second));
+      const proof = first === 0 ? [] : this.tree.consistency(first, second);
       return send(res, 200, { proof: proof.map((x) => x.toString("hex")) });
     }
     if (req.method === "GET" && p.startsWith("/v1/name/")) {
@@ -295,20 +450,30 @@ export class LogNode {
       return send(res, 200, { indices: this.publishers.get(p.slice(14)) ?? [] });
     }
     if (req.method === "GET" && p.startsWith("/v1/blob/")) {
-      const f = this.blobPath(p.slice(9));
-      if (!fs.existsSync(f)) return send(res, 404, { error: "no such blob" });
-      res.writeHead(200, { "content-type": "application/octet-stream" });
-      res.end(fs.readFileSync(f));
+      const h = p.slice(9);
+      const f = this.blobPath(h);
+      if (!this.servable(h) || !fs.existsSync(f)) return send(res, 404, { error: this.taken.has(h) ? "taken down by this log's operator" : "no such blob" });
+      const data = fs.readFileSync(f);
+      this.limit(req, "blob-mb", BLOB_MB, Math.max(1, Math.ceil(data.length / (1 << 20))));
+      // bytes to verify and run, never a page to render
+      res.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "content-disposition": `attachment; filename="${h}"`,
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "sandbox; default-src 'none'",
+      });
+      res.end(data);
       return;
     }
     if (req.method === "PUT" && p.startsWith("/v1/blob/")) {
-      this.putBlob(p.slice(9), await body(req, MAX_BLOB));
+      this.putBlob(p.slice(9), await body(req, this.opts.maxBlob));
       return send(res, 200, { ok: true });
     }
     if (req.method === "POST" && p === "/v1/submit") {
-      return send(res, 200, this.submit(JSON.parse((await body(req, 1 << 20)).toString())));
+      return send(res, 200, this.submit(JSON.parse((await body(req, MAX_ENTRY * 2)).toString())));
     }
     if (req.method === "POST" && p === "/v1/witness") {
+      this.limit(req, "witness", WITNESS);
       const { url, page } = JSON.parse((await body(req, 1 << 14)).toString()) as { url: string; page?: string };
       return send(res, 200, await this.witness(url, page));
     }
@@ -326,24 +491,36 @@ export class LogNode {
       const log = u.searchParams.get("log") ?? "";
       return send(res, 200, { sths: this.seen.get(log) ?? [] });
     }
-    if (req.method === "GET" && p === "/v1/equivocations") return send(res, 200, { equivocations: this.equivocations });
+    if (req.method === "GET" && p === "/v1/equivocations") return send(res, 200, { equivocations: this.equivocations.slice(-100) });
     send(res, 404, { error: "not found" });
   }
 
   listen(port: number, host = "127.0.0.1", gossipMs = 10_000): Promise<http.Server> {
-    const srv = http.createServer(this.handler());
+    const srv = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_000, keepAliveTimeout: 5_000, maxHeaderSize: 16 * 1024 }, this.handler());
+    srv.maxConnections = 1024;
+    srv.maxHeadersCount = 50;
     const timer = gossipMs > 0 ? setInterval(() => void this.gossipOnce(), gossipMs) : null;
-    srv.on("close", () => timer && clearInterval(timer));
+    const gc = setInterval(() => void this.gc(), 10 * 60_000);
+    srv.on("close", () => {
+      if (timer) clearInterval(timer);
+      clearInterval(gc);
+    });
     return new Promise((ok) => srv.listen(port, host, () => ok(srv)));
   }
 }
 
 function send(res: http.ServerResponse, code: number, v: unknown): void {
-  res.writeHead(code, { "content-type": "application/json" });
+  if (res.headersSent) return void res.end();
+  res.writeHead(code, { "content-type": "application/json", "x-content-type-options": "nosniff" });
   res.end(JSON.stringify(v));
 }
 
 function body(req: http.IncomingMessage, max: number): Promise<Buffer> {
+  const declared = Number(req.headers["content-length"] ?? 0);
+  if (declared > max) {
+    req.destroy();
+    return Promise.reject(new Error("body too large"));
+  }
   return new Promise((ok, fail) => {
     const parts: Buffer[] = [];
     let n = 0;

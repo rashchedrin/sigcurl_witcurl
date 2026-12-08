@@ -71,3 +71,17 @@ test("consistency proofs reject a rewritten history", () => {
     }
   }
 });
+
+test("the cached Tree gives the same roots and proofs as the plain functions", () => {
+  const t = new M.Tree();
+  const ls: Buffer[] = [];
+  for (let n = 1; n <= 70; n++) {
+    const l = M.leafHash(`e${n}`);
+    ls.push(l);
+    t.push(l);
+    assert.ok(t.root().equals(M.rootOf(ls)));
+    for (let m = 0; m < n; m += 3) assert.deepEqual(t.inclusion(m, n), M.inclusionProof(m, ls));
+    for (let m = 1; m <= n; m += 4) assert.deepEqual(t.consistency(m, n), M.consistencyProof(m, ls));
+    assert.ok(t.root(Math.ceil(n / 2)).equals(M.rootOf(ls.slice(0, Math.ceil(n / 2)))));
+  }
+});

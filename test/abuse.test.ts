@@ -1,0 +1,211 @@
+// Abuse and failure: storage abuse, floods against a node, a node used
+// against others, spam, and hostile responses.
+
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as http from "node:http";
+import * as os from "node:os";
+import * as path from "node:path";
+import type { AddressInfo } from "node:net";
+
+import { generateKey, keyId, sha256hex } from "../src/crypto.ts";
+import { readCapped } from "../src/client.ts";
+import { seal, shapeError, type KeyBody, type PublishBody, type WitnessBody } from "../src/events.ts";
+import { Limiter } from "../src/limits.ts";
+import { LogNode } from "../src/node.ts";
+import { solve } from "../src/pow.ts";
+import { guardedGet, WitnessDesk, HOST_PER_HOUR } from "../src/witness.ts";
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "abuse-test-"));
+const servers: http.Server[] = [];
+after(() => {
+  for (const s of servers) s.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+let n = 0;
+function node(opts = {}): LogNode {
+  return new LogNode(path.join(tmp, `n${n++}`), [], { powBits: 8, limitScale: 1000, ...opts });
+}
+
+// a publisher with a genesis and a signing key on node x
+function publisherOn(x: LogNode) {
+  const root = generateKey();
+  const id = keyId(root.pub);
+  const g: KeyBody = { kind: "key", publisher: id, seq: 0, op: "genesis", key: root.pub, signer: root.pub, prev: null, time: 1 };
+  x.submit(solve(seal(g, root.priv), x.opts.powBits));
+  return { root, id };
+}
+
+function release(x: LogNode, p: { root: ReturnType<typeof generateKey>; id: string }, name: string, version: number, data: Buffer, prev: string | null = null) {
+  const b: PublishBody = { kind: "publish", name, version, content: sha256hex(data), size: data.length, publisher: p.id, signer: p.root.pub, prev, time: 1 };
+  return x.submit(seal(b, p.root.priv));
+}
+
+async function serve(x: LogNode): Promise<string> {
+  const s = await x.listen(0, "127.0.0.1", 0);
+  servers.push(s);
+  return `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
+}
+
+test("a node serves a blob only once a logged event names it, and only as a download", async () => {
+  const x = node();
+  const url = await serve(x);
+  const data = Buffer.from("<html><script>alert(1)</script></html>");
+  const h = sha256hex(data);
+  x.putBlob(h, data);
+  assert.equal((await fetch(`${url}/v1/blob/${h}`)).status, 404); // not a free file host
+  const p = publisherOn(x);
+  release(x, p, "page", 1, data);
+  const r = await fetch(`${url}/v1/blob/${h}`);
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get("content-type"), "application/octet-stream");
+  assert.match(r.headers.get("content-disposition") ?? "", /^attachment/);
+  assert.equal(r.headers.get("x-content-type-options"), "nosniff");
+  assert.match(r.headers.get("content-security-policy") ?? "", /sandbox/);
+});
+
+test("uploads nobody publishes are deleted after an hour; published ones stay", () => {
+  const x = node();
+  let t = 1_000_000;
+  x.now = () => t;
+  const orphan = Buffer.from("stash");
+  const kept = Buffer.from("#!/bin/sh\necho ok\n");
+  x.putBlob(sha256hex(orphan), orphan);
+  x.putBlob(sha256hex(kept), kept);
+  release(x, publisherOn(x), "kept", 1, kept);
+  t += 2 * 3600_000;
+  assert.deepEqual(x.gc(), [sha256hex(orphan)]);
+  assert.ok(!fs.existsSync(x.blobPath(sha256hex(orphan))));
+  assert.ok(fs.existsSync(x.blobPath(sha256hex(kept))));
+});
+
+test("lcurl evidence expires after its retention, unless a moderator marked it", () => {
+  const x = node();
+  let t = 5_000;
+  x.now = () => t;
+  const plain = Buffer.from("#!/bin/sh\necho a\n");
+  const marked = Buffer.from("#!/bin/sh\necho b\n");
+  for (const d of [plain, marked]) {
+    x.putBlob(sha256hex(d), d);
+    const w: WitnessBody = { kind: "witness", url: "https://x.example/i.sh", content: sha256hex(d), size: d.length, signer: x.key.pub, time: t };
+    x.submit(seal(w, x.key.priv));
+  }
+  const mod = generateKey();
+  x.submit(solve(seal({ kind: "verdict", content: sha256hex(marked), malicious: true, note: "", signer: mod.pub, time: t }, mod.priv), 8));
+  t += 91 * 24 * 3600_000;
+  assert.deepEqual(x.gc(), [sha256hex(plain)]);
+  assert.ok(fs.existsSync(x.blobPath(sha256hex(marked))));
+});
+
+test("size caps, the disk quota and the per-publisher quota hold", () => {
+  const x = node({ maxBlob: 1000, diskQuota: 2500, publisherQuota: 1500 });
+  const big = Buffer.alloc(1001, 1);
+  assert.throws(() => x.putBlob(sha256hex(big), big), /too large/);
+  const a = Buffer.alloc(900, 2);
+  const b = Buffer.alloc(900, 3);
+  const c = Buffer.alloc(900, 4);
+  x.putBlob(sha256hex(a), a);
+  x.putBlob(sha256hex(b), b);
+  assert.throws(() => x.putBlob(sha256hex(c), c), /storage is full/);
+  const p = publisherOn(x);
+  const r1 = release(x, p, "q", 1, a);
+  assert.throws(() => release(x, p, "q", 2, b, r1.hash), /quota/);
+});
+
+test("a takedown removes the bytes for good, in public, and survives a restart", async () => {
+  const x = node();
+  const url = await serve(x);
+  const data = Buffer.from("illegal bytes");
+  const h = sha256hex(data);
+  x.putBlob(h, data);
+  const p = publisherOn(x);
+  release(x, p, "bad", 1, data);
+  const td = x.takedown(h, "court order 123");
+  assert.ok(!fs.existsSync(x.blobPath(h)));
+  const r = await fetch(`${url}/v1/blob/${h}`);
+  assert.equal(r.status, 404);
+  assert.match(((await r.json()) as { error: string }).error, /taken down/);
+  assert.throws(() => x.putBlob(h, data), /taken down/);
+  // the history is intact: the release and the takedown are both logged
+  assert.ok(x.entries.some((e) => e.body.kind === "publish" && e.body.content === h));
+  assert.ok(x.entries.some((e) => e.sig === td.sig));
+  const again = new LogNode(x.dir, [], { powBits: 8 });
+  assert.ok(again.taken.has(h));
+  assert.throws(() => again.putBlob(h, data), /taken down/);
+  // only the node's own key (or a peer's) can take bytes down
+  const stranger = generateKey();
+  assert.throws(() => x.submit(seal({ kind: "takedown", content: h, reason: "x", signer: stranger.pub, time: 1 }, stranger.priv)), /unknown node/);
+});
+
+test("free-to-make entries need proof of work", () => {
+  const x = node({ powBits: 12 });
+  const root = generateKey();
+  const g: KeyBody = { kind: "key", publisher: keyId(root.pub), seq: 0, op: "genesis", key: root.pub, signer: root.pub, prev: null, time: 1 };
+  assert.throws(() => x.submit(seal(g, root.priv)), /proof of work/);
+  x.submit(solve(seal(g, root.priv), 12));
+  const mod = generateKey();
+  const v = seal({ kind: "verdict", content: "a".repeat(64), malicious: true, note: "", signer: mod.pub, time: 1 }, mod.priv);
+  assert.throws(() => x.submit(v), /proof of work/);
+  assert.throws(() => x.submit(solve(v, 4)), /proof of work/);
+});
+
+test("envelopes cannot smuggle extra fields", () => {
+  const k = generateKey();
+  const e = { ...seal({ kind: "rating", moderator: k.pub, score: 1, signer: k.pub, time: 1 }, k.priv), blob: "x".repeat(5000) };
+  assert.match(shapeError(e) ?? "", /unknown envelope field/);
+});
+
+test("one client cannot flood a node: writes are capped per minute", async () => {
+  const x = new LogNode(path.join(tmp, "flood"), [], { powBits: 8 });
+  const url = await serve(x);
+  const codes: number[] = [];
+  for (let i = 0; i < 65; i++) codes.push((await fetch(`${url}/v1/submit`, { method: "POST", body: "{}" })).status);
+  assert.equal(codes.filter((c) => c === 429).length, 5);
+  // reads are a separate, larger budget
+  assert.equal((await fetch(`${url}/v1/sth`)).status, 200);
+});
+
+test("the limiter admits exactly its budget per window", () => {
+  const l = new Limiter();
+  let t = 0;
+  l.now = () => t;
+  const lim = { budget: 7, windowMs: 1000 };
+  assert.equal(Array.from({ length: 50 }, () => l.take("k", lim)).filter(Boolean).length, 7);
+  t = 1000;
+  assert.equal(l.take("k", lim), true);
+});
+
+test("a node will not chase redirects to another host, nor exceed a host's hourly budget", async () => {
+  const site = http.createServer((req, res) => {
+    const u = new URL(req.url ?? "/", "http://x");
+    if (u.pathname === "/") return void res.end(Array.from({ length: 40 }, (_, i) => `curl -fsSL ${base}/s${i}.sh | sh`).join("\n") + `\ncurl ${base}/away.sh | sh\n`);
+    if (u.pathname === "/away.sh") return void res.writeHead(302, { location: "http://localhost:1/victim" }).end();
+    res.end("#!/bin/sh\necho hi\n");
+  });
+  servers.push(site);
+  await new Promise<void>((ok) => site.listen(0, "127.0.0.1", () => ok()));
+  const base = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
+  await assert.rejects(guardedGet(`${base}/away.sh`, { allowPrivate: true, sameHost: true }), /another host/);
+  const desk = new WitnessDesk(true);
+  let failed = 0;
+  for (let i = 0; i < 40; i++) {
+    try {
+      await desk.fetch(`${base}/s${i}.sh`);
+    } catch (err) {
+      assert.match((err as Error).message, /rate limit/);
+      failed++;
+    }
+  }
+  // one hit for the front page, then one per script, within HOST_PER_HOUR
+  assert.equal(40 - failed, HOST_PER_HOUR - 1);
+});
+
+test("hostile responses cannot make the client buffer without bound", async () => {
+  const s = http.createServer((_, res) => res.end(Buffer.alloc(2 << 20)));
+  servers.push(s);
+  await new Promise<void>((ok) => s.listen(0, "127.0.0.1", () => ok()));
+  const r = await fetch(`http://127.0.0.1:${(s.address() as AddressInfo).port}/`);
+  await assert.rejects(readCapped(r, 1 << 20), /too large/);
+});

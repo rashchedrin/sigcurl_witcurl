@@ -11,14 +11,17 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { sha256hex, type KeyPair } from "./crypto.ts";
+import { sha256hex } from "./crypto.ts";
 import * as Core from "./core.ts";
-import { gossip, syncLog, type Home, type View } from "./client.ts";
-import { entryBytes, seal, sigOk, type Envelope, type RatingBody, type VerdictBody, type WitnessBody } from "./events.ts";
+import { gossip, readCapped, syncLog, type Home, type View } from "./client.ts";
+import { entryBytes, sigOk, type Envelope, type WitnessBody } from "./events.ts";
 import * as M from "./merkle.ts";
 import { guardedGet, WINDOW_MS } from "./witness.ts";
+import { moderation, type Mark } from "./moderation.ts";
 
 export type Witness = { node: string; w: Envelope; content: string };
+
+export { mark, moderators, rate, reputation, setModerators } from "./moderation.ts";
 
 export type LcurlResult = {
   url: string;
@@ -26,7 +29,7 @@ export type LcurlResult = {
   body: Buffer;
   witnesses: Witness[];
   logged: number;
-  marks: { moderator: string; malicious: boolean; note: string; trusted: boolean }[];
+  marks: Mark[];
   verdict: Core.LVerdict;
   notes: string[];
 };
@@ -35,65 +38,9 @@ export type LcurlOpts = { page?: string; minReputation?: number; now?: number };
 
 async function post<T>(url: string, v: unknown): Promise<T> {
   const r = await fetch(url, { method: "POST", body: JSON.stringify(v), headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(60_000) });
-  const j = (await r.json()) as T & { error?: string };
+  const j = JSON.parse((await readCapped(r, 64 << 20)).toString()) as T & { error?: string };
   if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`);
   return j;
-}
-
-// Moderators
-// ----------
-
-export function moderators(home: Home): Record<string, string> {
-  const f = path.join(home.dir, "moderators.json");
-  return fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf8")) : {};
-}
-
-export function setModerators(home: Home, m: Record<string, string>): void {
-  fs.writeFileSync(path.join(home.dir, "moderators.json"), JSON.stringify(m, null, 2) + "\n");
-}
-
-// a moderator's reputation: the sum of the latest rating each trusted
-// moderator gave it. Ratings are logged, so anyone can recompute it.
-export function reputation(views: View[], trusted: Set<string>): Map<string, number> {
-  const latest = new Map<string, { time: number; score: number }>();
-  for (const v of views) {
-    for (const e of v.entries) {
-      const b = e.body as RatingBody;
-      if (b.kind !== "rating" || !trusted.has(b.signer) || b.signer === b.moderator || !sigOk(e)) continue;
-      const k = b.signer + ">" + b.moderator;
-      const old = latest.get(k);
-      if (!old || old.time < b.time) latest.set(k, { time: b.time, score: b.score });
-    }
-  }
-  const rep = new Map<string, number>();
-  for (const [k, { score }] of latest) {
-    const m = k.split(">")[1];
-    rep.set(m, (rep.get(m) ?? 0) + score);
-  }
-  return rep;
-}
-
-export async function mark(home: Home, mod: KeyPair, content: string, malicious: boolean, note: string): Promise<number> {
-  const body: VerdictBody = { kind: "verdict", content, malicious, note, signer: mod.pub, time: Date.now() };
-  return submitEverywhere(home, seal(body, mod.priv));
-}
-
-export async function rate(home: Home, rater: KeyPair, moderator: string, score: number): Promise<number> {
-  const body: RatingBody = { kind: "rating", moderator, score, signer: rater.pub, time: Date.now() };
-  return submitEverywhere(home, seal(body, rater.priv));
-}
-
-async function submitEverywhere(home: Home, e: Envelope): Promise<number> {
-  let n = 0;
-  for (const l of home.config().logs) {
-    try {
-      await post(`${l.url}/v1/submit`, e);
-      n++;
-    } catch {
-      // count only the logs that took it
-    }
-  }
-  return n;
 }
 
 // Fetching
@@ -141,7 +88,7 @@ export async function lcurl(home: Home, url: string, opts: LcurlOpts = {}): Prom
     if (index < 0) continue;
     try {
       const r = await fetch(`${node}/v1/proof/inclusion?index=${index}&size=${v.sth!.size}`, { signal: AbortSignal.timeout(15_000) });
-      const { proof } = (await r.json()) as { proof: string[] };
+      const { proof } = JSON.parse((await readCapped(r, 64 << 20)).toString()) as { proof: string[] };
       if (M.verifyInclusion(index, v.sth!.size, M.leafHash(entryBytes(w)), proof.map((x) => Buffer.from(x, "hex")), Buffer.from(v.sth!.root, "hex"))) logged++;
     } catch {
       // not provably logged
@@ -162,24 +109,7 @@ export async function lcurl(home: Home, url: string, opts: LcurlOpts = {}): Prom
   }
 
   // moderators: marks on these bytes, from anyone; only trusted ones count
-  const good = views.filter((v) => v.ok);
-  const trusted = new Set(Object.keys(moderators(home)));
-  if (opts.minReputation !== undefined) {
-    for (const [m, r] of reputation(good, new Set(trusted))) if (r >= opts.minReputation) trusted.add(m);
-  }
-  const seen = new Set<string>();
-  const marks: LcurlResult["marks"] = [];
-  for (const v of good) {
-    for (const e of v.entries) {
-      const b = e.body as VerdictBody;
-      if (b.kind !== "verdict" || b.content !== own || seen.has(e.sig) || !sigOk(e)) continue;
-      seen.add(e.sig);
-      marks.push({ moderator: b.signer, malicious: b.malicious, note: b.note, trusted: trusted.has(b.signer) });
-    }
-  }
-  const modIds = new Map<string, number>();
-  const modId = (k: string) => (modIds.has(k) ? modIds.get(k)! : (modIds.set(k, modIds.size), modIds.size - 1));
-  const isFlagged = Core.flagged(marks.map((m) => ({ moderator: modId(m.moderator), malicious: m.malicious })), [...trusted].map(modId));
+  const { marks, flagged: isFlagged } = moderation(home, views.filter((v) => v.ok), own, opts.minReputation);
 
   const verdict = Core.lcurlDecide(0, ws, cfg.quorum, logged >= cfg.quorum, isFlagged);
   return { url, own, body, witnesses, logged, marks, verdict, notes };

@@ -13,6 +13,7 @@ import { keyId, sha256hex } from "./crypto.ts";
 import * as Core from "./core.ts";
 import { entryBytes, entryHash, replayKeys, shapeError, sigOk, sthOk, type Envelope, type PublishBody, type STH, type WithdrawBody } from "./events.ts";
 import * as M from "./merkle.ts";
+import { moderation, type Mark } from "./moderation.ts";
 
 export type LogConf = { url: string; key: string };
 export type Config = { logs: LogConf[]; quorum: number; max_age_s: number };
@@ -73,10 +74,26 @@ export function writeLock(file: string, lock: Lock): void {
   fs.writeFileSync(file, JSON.stringify(lock, null, 2) + "\n");
 }
 
+// a response body, refused past max bytes: a hostile log or mirror
+// cannot make the client buffer gigabytes
+export async function readCapped(r: Response, max: number): Promise<Buffer> {
+  const declared = Number(r.headers.get("content-length") ?? 0);
+  if (declared > max) throw new Error(`response too large (${declared} bytes)`);
+  const parts: Buffer[] = [];
+  let n = 0;
+  if (!r.body) return Buffer.alloc(0);
+  for await (const c of r.body as unknown as AsyncIterable<Uint8Array>) {
+    n += c.length;
+    if (n > max) throw new Error("response too large");
+    parts.push(Buffer.from(c));
+  }
+  return Buffer.concat(parts);
+}
+
 async function getJson<T>(url: string): Promise<T> {
-  const r = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+  const r = await fetch(url, { signal: AbortSignal.timeout(30_000) });
   if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
-  return (await r.json()) as T;
+  return JSON.parse((await readCapped(r, 64 << 20)).toString()) as T;
 }
 
 // Mirroring a log
@@ -228,16 +245,18 @@ export type Resolution = {
   checks: Core.Checks;
   verdict: Core.Verdict;
   notes: string[];
+  marks: Mark[];
 };
 
-export type ResolveOpts = { version?: number; content?: string; lock?: Lock; now?: number };
+export type ResolveOpts = { version?: number; content?: string; lock?: Lock; now?: number; minReputation?: number };
 
 export async function resolve(home: Home, name: string, opts: ResolveOpts = {}): Promise<Resolution> {
   const cfg = home.config();
   const notes: string[] = [];
   const withdrawnAnywhere = new Set<string>();
-  const checks: Core.Checks = { sig: false, incl: false, quorum: false, trusted: false, key: false, hash: false, fresh: false, lock: false, ver: false, live: false };
-  const done = (event?: Envelope, hash?: string, blob?: Buffer): Resolution => ({ name, event, hash, blob, checks, verdict: Core.decide(checks), notes });
+  const checks: Core.Checks = { sig: false, incl: false, quorum: false, trusted: false, key: false, hash: false, fresh: false, lock: false, ver: false, live: false, clean: false };
+  let marks: Mark[] = [];
+  const done = (event?: Envelope, hash?: string, blob?: Buffer): Resolution => ({ name, event, hash, blob, checks, verdict: Core.decide(checks), notes, marks });
   if (cfg.logs.length === 0) {
     notes.push("no logs configured: dcurl log add <url> <key>");
     return done();
@@ -318,6 +337,10 @@ export async function resolve(home: Home, name: string, opts: ResolveOpts = {}):
   const evIds = new Map<string, number>([[hash, 0]]);
   const evId = (h: string) => (evIds.has(h) ? evIds.get(h)! : (evIds.set(h, evIds.size), evIds.size - 1));
   checks.live = Core.releaseLive([...withdrawnAnywhere].map(evId), 0);
+  // moderators the user trusts, on these exact bytes
+  const mod = moderation(home, good, b.content, opts.minReputation);
+  marks = mod.marks;
+  checks.clean = !mod.flagged;
   if (!checks.live) notes.push(`${name}@${b.version} was withdrawn by its publisher`);
 
   // the bytes, from any log's mirror, by content hash
@@ -326,7 +349,7 @@ export async function resolve(home: Home, name: string, opts: ResolveOpts = {}):
     try {
       const r = await fetch(`${v.conf.url}/v1/blob/${b.content}`, { signal: AbortSignal.timeout(60_000) });
       if (!r.ok) continue;
-      const data = Buffer.from(await r.arrayBuffer());
+      const data = await readCapped(r, b.size);
       if (sha256hex(data) === b.content) {
         blob = data;
         break;

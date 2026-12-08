@@ -15,9 +15,12 @@ import { Home, resolve, type Config, type Lock } from "../src/client.ts";
 import { seal, type PublishBody } from "../src/events.ts";
 import { LogNode } from "../src/node.ts";
 import * as Pub from "../src/publisher.ts";
+import { mark, rate, setModerators } from "../src/moderation.ts";
 import { bwrapArgs } from "../src/sandbox.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dcurl-test-"));
+// cheap proof of work and roomy rate limits: these tests are not about abuse
+const TEST_OPTS = { powBits: 8, limitScale: 1000 };
 const nodes: LogNode[] = [];
 const servers: Server[] = [];
 let cfg: Config;
@@ -41,7 +44,7 @@ function home(conf: Partial<Config> = {}, trust = true): Home {
 }
 
 before(async () => {
-  for (let i = 0; i < 3; i++) nodes.push(new LogNode(path.join(tmp, `log${i}`)));
+  for (let i = 0; i < 3; i++) nodes.push(new LogNode(path.join(tmp, `log${i}`), [], TEST_OPTS));
   const urls = [];
   for (const n of nodes) urls.push(await serve(n));
   nodes.forEach((n, i) => (n.peers = nodes.map((m, j) => ({ url: urls[j], key: m.key.pub })).filter((_, j) => j !== i)));
@@ -168,7 +171,7 @@ test("a log that shows two histories is caught", async () => {
   // fork log 2: same key, a copy of its history, then a different entry
   const forkDir = path.join(tmp, "fork");
   fs.cpSync(nodes[2].dir, forkDir, { recursive: true });
-  const fork = new LogNode(forkDir);
+  const fork = new LogNode(forkDir, [], TEST_OPTS);
   const forkUrl = await serve(fork);
   await Pub.publish({ ...cfg, logs: [{ url: forkUrl, key: fork.key.pub }], quorum: 1 }, publisher, signer, "hello", 3, SCRIPT_V2);
   await Pub.publish({ ...cfg, logs: [cfg.logs[2]], quorum: 1 }, publisher, signer, "hello", 3, SCRIPT_V1);
@@ -231,4 +234,24 @@ test("a publisher can withdraw one release for good", async () => {
   const thief = generateKey();
   await assert.rejects(Pub.withdraw(cfg, publisher, thief, "wd", 1, "x"), /not active/);
   await assert.rejects(Pub.withdraw(cfg, publisher, signer, "wd", 7, "x"), /no release/);
+});
+
+test("dcurl counts moderators too: a trusted malicious mark blocks a signed release", async () => {
+  await Pub.publish(cfg, publisher, signer, "modded", 1, SCRIPT_V1);
+  const h = home();
+  const mod = generateKey();
+  await mark(h, mod, sha256hex(SCRIPT_V1), true, "backdoor in v1");
+  const r = await resolve(h, "modded");
+  assert.equal(r.verdict.run, true, r.notes.join("\n"));
+  assert.equal(r.marks.length, 1);
+  setModerators(h, { [mod.pub]: "lab" });
+  const r2 = await resolve(h, "modded");
+  assert.equal(r2.verdict.run === false && r2.verdict.code, 11);
+  // reputation: a newcomer vouched for by a trusted moderator counts with --min-reputation
+  const h2 = home();
+  const lab = generateKey();
+  setModerators(h2, { [lab.pub]: "lab" });
+  await rate(h2, lab, mod.pub, 1);
+  assert.equal((await resolve(h2, "modded")).verdict.run, true);
+  assert.equal((await resolve(h2, "modded", { minReputation: 1 })).verdict.run, false);
 });

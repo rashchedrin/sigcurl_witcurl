@@ -181,8 +181,8 @@ function $gate(_ok_0, _code_0, _rest_0) {
   }
 }
 
-function $decide(_sig_0, _incl_0, _quorum_0, _trusted_0, _key_0, _hash_0, _fresh_0, _lock_0, _ver_0, _live_0) {
-  return $gate(_sig_0, 1, $$gate(_incl_0, 2, $$gate(_quorum_0, 3, $$gate(_trusted_0, 4, $$gate(_key_0, 5, $$gate(_hash_0, 6, $$gate(_fresh_0, 7, $$gate(_lock_0, 8, $$gate(_ver_0, 9, $$gate(_live_0, 10, {$: "Run"}))))))))));
+function $decide(_sig_0, _incl_0, _quorum_0, _trusted_0, _key_0, _hash_0, _fresh_0, _lock_0, _ver_0, _live_0, _clean_0) {
+  return $gate(_sig_0, 1, $$gate(_incl_0, 2, $$gate(_quorum_0, 3, $$gate(_trusted_0, 4, $$gate(_key_0, 5, $$gate(_hash_0, 6, $$gate(_fresh_0, 7, $$gate(_lock_0, 8, $$gate(_ver_0, 9, $$gate(_live_0, 10, $$gate(_clean_0, 11, {$: "Run"})))))))))));
 }
 
 function $version_ok($0, $1) {
@@ -398,6 +398,59 @@ function $release_live(_withdrawn_0, _ev_0) {
   return $Bool_not($$mem(_ev_0, _withdrawn_0));
 }
 
+function $admit($0, $1) {
+  for (;;) {
+    {
+      const _used_0 = $0;
+      const _budget_0 = $1;
+      if (_used_0 == 0) {
+        if (_budget_0 == 0) {
+          return false;
+        } else {
+          return true;
+        }
+      } else {
+        const _u_0 = (_used_0 - 1);
+        if (_budget_0 == 0) {
+          return false;
+        } else {
+          const _b_0 = (_budget_0 - 1);
+          $0 = _u_0;
+          $1 = _b_0;
+          continue;
+        }
+      }
+    }
+  }
+}
+
+function $next_used(_ok_0, _used_0) {
+  if (_ok_0) {
+    return nat_chk(_used_0 + 1);
+  } else {
+    return _used_0;
+  }
+}
+
+function $window($0, $1, $2) {
+  for (;;) {
+    {
+      const _k_0 = $0;
+      const _budget_0 = $1;
+      const _used_0 = $2;
+      if (_k_0 == 0) {
+        return _used_0;
+      } else {
+        const _r_0 = (_k_0 - 1);
+        $0 = _r_0;
+        $1 = _budget_0;
+        $2 = $$next_used($$admit(_used_0, _budget_0), _used_0);
+        continue;
+      }
+    }
+  }
+}
+
 function $Bool_and(_a_0, _b_0) {
   if (!_a_0) {
     return false;
@@ -434,9 +487,11 @@ const $$agree = $agree;
 const $$List_length = $List_length;
 const $$version_ok = $version_ok;
 const $$mark_hits = $mark_hits;
-const $$flagged = $flagged;export default {
+const $$flagged = $flagged;
+const $$admit = $admit;
+const $$next_used = $next_used;export default {
   "gate": run_lib((a0,a1,a2) => run_loop($gate(a0,nat_in(a1),a2)), 3),
-  "decide": run_lib((a0,a1,a2,a3,a4,a5,a6,a7,a8,a9) => run_loop($decide(a0,a1,a2,a3,a4,a5,a6,a7,a8,a9)), 10),
+  "decide": run_lib((a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10) => run_loop($decide(a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10)), 11),
   "version_ok": run_lib((a0,a1) => run_loop($version_ok(nat_in(a0),nat_in(a1))), 2),
   "pin_next": run_lib((a0,a1) => run_loop($pin_next(nat_in(a0),nat_in(a1))), 2),
   "pin_all": run_lib((a0,a1) => run_loop($pin_all(a0,nat_in(a1))), 2),
@@ -455,4 +510,7 @@ const $$flagged = $flagged;export default {
   "mark_hits": run_lib((a0,a1) => run_loop($mark_hits(a0,a1)), 2),
   "flagged": run_lib((a0,a1) => run_loop($flagged(a0,a1)), 2),
   "release_live": run_lib((a0,a1) => run_loop($release_live(a0,nat_in(a1))), 2),
+  "admit": run_lib((a0,a1) => run_loop($admit(nat_in(a0),nat_in(a1))), 2),
+  "next_used": run_lib((a0,a1) => run_loop($next_used(a0,nat_in(a1))), 2),
+  "window": run_lib((a0,a1,a2) => run_loop($window(nat_in(a0),nat_in(a1),nat_in(a2))), 3),
 };

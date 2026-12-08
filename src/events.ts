@@ -72,8 +72,21 @@ export type WithdrawBody = {
   time: number;
 };
 
-export type Body = PublishBody | KeyBody | WitnessBody | VerdictBody | RatingBody | WithdrawBody;
-export type Envelope = { body: Body; sig: string };
+// a log operator removed some bytes from its mirror (illegal content,
+// a court order). The hash and this record stay in the log for good; only
+// that operator's copy of the bytes is gone.
+export type TakedownBody = {
+  kind: "takedown";
+  content: string;
+  reason: string;
+  signer: string; // the log node's key
+  time: number;
+};
+
+export type Body = PublishBody | KeyBody | WitnessBody | VerdictBody | RatingBody | WithdrawBody | TakedownBody;
+// pow: a proof-of-work nonce, required by nodes for the entries anyone can
+// make for free (a new publisher, a moderator's verdict, a rating)
+export type Envelope = { body: Body; sig: string; pow?: string };
 
 // "service/file": an optional namespace, then a name
 export const NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}(\/[a-z0-9][a-z0-9._-]{0,63})?$/;
@@ -99,6 +112,8 @@ export function shapeError(e: unknown): string | null {
   const x = e as Envelope;
   if (!x || typeof x !== "object" || !x.body || typeof x.body !== "object") return "not an envelope";
   if (!isHex(x.sig, 64)) return "bad sig";
+  if (Object.keys(x).some((k) => k !== "body" && k !== "sig" && k !== "pow")) return "unknown envelope field";
+  if (x.pow !== undefined && (typeof x.pow !== "string" || !/^[0-9a-f]{1,32}$/.test(x.pow))) return "bad pow";
   const b = x.body as Body;
   const keys = Object.keys(b).sort().join(",");
   const nat = (n: unknown) => Number.isSafeInteger(n) && (n as number) >= 0;
@@ -116,6 +131,11 @@ export function shapeError(e: unknown): string | null {
     if (!["genesis", "add", "revoke", "rotate"].includes(b.op)) return "bad op";
     if (!nat(b.seq) || !isHex(b.key, 32) || !isHex(b.signer, 32) || !isHex(b.publisher, 32)) return "bad key event";
     if (!hashOrNull(b.prev) || !nat(b.time)) return "bad key event";
+    return null;
+  }
+  if (b.kind === "takedown") {
+    if (keys !== "content,kind,reason,signer,time") return "bad takedown fields";
+    if (!isHex(b.content, 32) || typeof b.reason !== "string" || b.reason.length > 500 || !isHex(b.signer, 32) || !nat(b.time)) return "bad takedown";
     return null;
   }
   if (b.kind === "withdraw") {

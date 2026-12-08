@@ -25,12 +25,12 @@ def gate(ok: Bool, code: Nat, rest: Verdict) -> Verdict:
       Refuse{code}
 
 # the codes: 1 sig, 2 incl, 3 quorum, 4 trusted, 5 key, 6 hash, 7 fresh,
-# 8 lock, 9 ver, 10 live (see src/core.ts for their meaning)
+# 8 lock, 9 ver, 10 live, 11 clean (see src/core.ts for their meaning)
 def decide(sig: Bool, incl: Bool, quorum: Bool, trusted: Bool, key: Bool,
-  hash: Bool, fresh: Bool, lock: Bool, ver: Bool, live: Bool) -> Verdict:
+  hash: Bool, fresh: Bool, lock: Bool, ver: Bool, live: Bool, clean: Bool) -> Verdict:
   gate(sig, 1n, gate(incl, 2n, gate(quorum, 3n, gate(trusted, 4n,
     gate(key, 5n, gate(hash, 6n, gate(fresh, 7n, gate(lock, 8n,
-    gate(ver, 9n, gate(live, 10n, Run{}))))))))))
+    gate(ver, 9n, gate(live, 10n, gate(clean, 11n, Run{})))))))))))
 
 # Versions
 # --------
@@ -209,3 +209,36 @@ def flagged(marks: List<&2, Mark>, +trusted: List<&2, Nat>) -> Bool:
 
 def release_live(+withdrawn: List<&2, Nat>, +ev: Nat) -> Bool:
   Bool.not(mem(ev, withdrawn))
+
+# Rate limits
+# -----------
+# Every limit a node enforces (per client, per host, globally) is a window
+# with a budget. The shell counts what a window already admitted (used)
+# and asks admit; it bumps used exactly when admit says True.
+
+# one more request fits: used < budget
+def admit(used: Nat, budget: Nat) -> Bool:
+  match used budget:
+    case 0n 0n:
+      False{}
+    case 0n 1n+b:
+      True{}
+    case 1n+u 0n:
+      False{}
+    case 1n+u 1n+b:
+      admit(u, b)
+
+def next_used(ok: Bool, used: Nat) -> Nat:
+  match ok:
+    case True{}:
+      1n+used
+    case False{}:
+      used
+
+# what a window has admitted after k more requests
+def window(k: Nat, +budget: Nat, +used: Nat) -> Nat:
+  match k:
+    case 0n:
+      used
+    case 1n+r:
+      window(r, budget, next_used(admit(used, budget), used))

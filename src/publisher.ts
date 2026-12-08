@@ -3,12 +3,13 @@
 
 import { keyId, sha256hex, type KeyPair } from "./crypto.ts";
 import { entryHash, seal, type Body, type Envelope, type KeyBody, type PublishBody, type WithdrawBody } from "./events.ts";
-import type { Config, LogConf } from "./client.ts";
+import { readCapped, type Config, type LogConf } from "./client.ts";
+import { solve } from "./pow.ts";
 
 async function getJson<T>(url: string): Promise<T> {
   const r = await fetch(url, { signal: AbortSignal.timeout(15_000) });
   if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
-  return (await r.json()) as T;
+  return JSON.parse((await readCapped(r, 64 << 20)).toString()) as T;
 }
 
 // the events a log lists under a name or publisher, in order
@@ -33,13 +34,26 @@ async function longest(cfg: Config, what: string): Promise<Envelope[]> {
   return best;
 }
 
+// the proof of work the logs ask for: the most any of them asks
+export async function powBits(cfg: Config): Promise<number> {
+  let bits = 0;
+  for (const l of cfg.logs) {
+    try {
+      bits = Math.max(bits, (await getJson<{ powBits?: number }>(`${l.url}/v1/info`)).powBits ?? 0);
+    } catch {
+      // an unreachable log asks for nothing
+    }
+  }
+  return Math.min(bits, 32);
+}
+
 export async function submitAll(cfg: Config, e: Envelope): Promise<string[]> {
   const ok: string[] = [];
   const errs: string[] = [];
   for (const l of cfg.logs) {
     try {
       const r = await fetch(`${l.url}/v1/submit`, { method: "POST", body: JSON.stringify(e), headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(15_000) });
-      const j = (await r.json()) as { error?: string };
+      const j = JSON.parse((await readCapped(r, 64 << 20)).toString()) as { error?: string };
       if (r.ok) ok.push(l.url);
       else errs.push(`${l.url}: ${j.error}`);
     } catch (err) {
@@ -53,7 +67,7 @@ export async function submitAll(cfg: Config, e: Envelope): Promise<string[]> {
 export async function genesis(cfg: Config, root: KeyPair): Promise<string> {
   const publisher = keyId(root.pub);
   const body: KeyBody = { kind: "key", publisher, seq: 0, op: "genesis", key: root.pub, signer: root.pub, prev: null, time: Date.now() };
-  await submitAll(cfg, seal(body, root.priv));
+  await submitAll(cfg, solve(seal(body, root.priv), await powBits(cfg)));
   return publisher;
 }
 

@@ -324,7 +324,7 @@ def occ_sub_r(+a: Spec.H, +b: Spec.H, +t: Spec.H, o: Spec.Occurs(Spec.HNode{a, b
 # Laws
 # ----
 
-def Laws.verify_before_exec(sig, incl, quorum, trusted, key, hash, fresh, lock, ver, live):
+def Laws.verify_before_exec(sig, incl, quorum, trusted, key, hash, fresh, lock, ver, live, clean):
   match sig:
     case False{}:
       {==}
@@ -365,7 +365,11 @@ def Laws.verify_before_exec(sig, incl, quorum, trusted, key, hash, fresh, lock, 
                                         case False{}:
                                           {==}
                                         case True{}:
-                                          {==}
+                                          match clean:
+                                            case False{}:
+                                              {==}
+                                            case True{}:
+                                              {==}
 
 # ev is a member of any list that has it somewhere in the middle
 def mem_mid(+before: List<&2, Nat>, +ev: Nat, -after: List<&2, Nat>)
@@ -521,3 +525,37 @@ def Laws.trusted_flag_blocks(before, m, after, trusted, inm):
       %Equal.sym(Bool, Core.flagged(List.append(&2, Core.Mark, t, Core.Mark{m, True{}} <> after), trusted), True{},
         Laws.trusted_flag_blocks(t, m, after, trusted, inm)) : {Bool.or(Core.mark_hits(h, trusted), _) == True{} : Bool}
       or_true(Core.mark_hits(h, trusted))
+
+# Rate limits
+# -----------
+
+# admit(u, b) means u < b, i.e. 1 + u <= b
+def admit_lt(u: Nat, b: Nat, e: {Core.admit(u, b) == True{} : Bool}) -> Spec.LE(1n+u, b):
+  match u b:
+    case 0n 0n:
+      ft(e)
+    case 0n 1n+c:
+      Unit{}
+    case 1n+v 0n:
+      ft(e)
+    case 1n+v 1n+c:
+      admit_lt(v, c, e)
+
+def step_bound.fin(+used: Nat, +budget: Nat, ok: Bool, eo: {Core.admit(used, budget) == ok : Bool},
+  le: Spec.LE(used, budget)) -> Spec.LE(Core.next_used(ok, used), budget):
+  match ok:
+    case True{}:
+      admit_lt(used, budget, eo)
+    case False{}:
+      le
+
+def window_le(+k: Nat, +budget: Nat, +used: Nat, le: Spec.LE(used, budget)) -> Spec.LE(Core.window(k, budget, used), budget):
+  match k:
+    case 0n:
+      le
+    case 1n+r:
+      window_le(r, budget, Core.next_used(Core.admit(used, budget), used),
+        step_bound.fin(used, budget, Core.admit(used, budget), {==}, le))
+
+def Laws.window_bound(k, budget):
+  window_le(k, budget, 0n, Unit{})

@@ -18,6 +18,7 @@ export type Checks = {
   lock: boolean; // the lockfile's pin, if any, agrees
   ver: boolean; // the version is not older than the pinned one
   live: boolean; // the publisher has not withdrawn this release
+  clean: boolean; // no moderator the user trusts marked the bytes malicious
 };
 
 export const REASONS: Record<number, string> = {
@@ -31,6 +32,7 @@ export const REASONS: Record<number, string> = {
   8: "does not match the lockfile",
   9: "rollback: older than the pinned version",
   10: "withdrawn by its publisher",
+  11: "flagged as malicious by a moderator you trust",
 };
 
 export type Verdict = { run: true } | { run: false; code: number; reason: string };
@@ -40,7 +42,7 @@ type BendVal = { $: string; [k: string]: unknown };
 const C = Core as unknown as Record<string, (...a: unknown[]) => unknown>;
 
 export function decide(c: Checks): Verdict {
-  const v = C.decide(c.sig, c.incl, c.quorum, c.trusted, c.key, c.hash, c.fresh, c.lock, c.ver, c.live) as BendVal;
+  const v = C.decide(c.sig, c.incl, c.quorum, c.trusted, c.key, c.hash, c.fresh, c.lock, c.ver, c.live, c.clean) as BendVal;
   if (v.$ === "Run") return { run: true };
   const code = Number(v.code);
   return { run: false, code, reason: REASONS[code] ?? `refused (${code})` };
@@ -88,4 +90,12 @@ export function lcurlDecide(own: number, ws: number[], quorum: number, logged: b
 
 export function flagged(marks: { moderator: number; malicious: boolean }[], trusted: number[]): boolean {
   return C.flagged(list(marks.map((m) => ({ $: "Mark", moderator: m.moderator, malicious: m.malicious }))), list(trusted)) as boolean;
+}
+
+// Rate limits
+// -----------
+
+// one more request fits in a window that already admitted used of budget
+export function admit(used: number, budget: number): boolean {
+  return C.admit(used, budget) as boolean;
 }

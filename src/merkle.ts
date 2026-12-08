@@ -116,3 +116,65 @@ export function verifyConsistency(first: number, second: number, firstRoot: Buff
   }
   return sn === 0n && fr.equals(firstRoot) && sr.equals(secondRoot);
 }
+
+// A growing tree that answers heads and proofs in O(log^2 n) hashes: the
+// hash of every complete power-of-two subtree never changes once its
+// leaves exist, so it is computed once and kept. A log node uses this, so
+// proof requests cannot make it rehash the whole log each time.
+export class Tree {
+  leaves: Buffer[] = [];
+  private cache = new Map<number, Map<number, Buffer>>(); // size -> start -> hash
+
+  push(leaf: Buffer): void {
+    this.leaves.push(leaf);
+  }
+
+  get size(): number {
+    return this.leaves.length;
+  }
+
+  // MTH(D[start : start+count])
+  private range(start: number, count: number): Buffer {
+    if (count === 0) return sha256(Buffer.alloc(0));
+    if (count === 1) return this.leaves[start];
+    const perfect = (count & (count - 1)) === 0;
+    if (perfect) {
+      const hit = this.cache.get(count)?.get(start);
+      if (hit) return hit;
+    }
+    const k = split(count);
+    const h = nodeHash(this.range(start, k), this.range(start + k, count - k));
+    if (perfect) {
+      if (!this.cache.has(count)) this.cache.set(count, new Map());
+      this.cache.get(count)!.set(start, h);
+    }
+    return h;
+  }
+
+  root(n = this.size): Buffer {
+    if (n > this.size) throw new Error("beyond the tree");
+    return this.range(0, n);
+  }
+
+  inclusion(m: number, n: number): Buffer[] {
+    if (n > this.size || m < 0 || m >= n) throw new Error("inclusion: out of range");
+    const go = (m: number, start: number, count: number): Buffer[] => {
+      if (count === 1) return [];
+      const k = split(count);
+      if (m < k) return [...go(m, start, k), this.range(start + k, count - k)];
+      return [...go(m - k, start + k, count - k), this.range(start, k)];
+    };
+    return go(m, 0, n);
+  }
+
+  consistency(m: number, n: number): Buffer[] {
+    if (n > this.size || m <= 0 || m > n) throw new Error("consistency: bad sizes");
+    const sub = (m: number, start: number, count: number, b: boolean): Buffer[] => {
+      if (m === count) return b ? [] : [this.range(start, count)];
+      const k = split(count);
+      if (m <= k) return [...sub(m, start, k, b), this.range(start + k, count - k)];
+      return [...sub(m - k, start + k, count - k, false), this.range(start, k)];
+    };
+    return sub(m, 0, n, true);
+  }
+}

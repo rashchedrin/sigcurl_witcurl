@@ -1,4 +1,4 @@
-# dcurl's decision core: the pure functions that decide whether a fetched
+# sigcurl's decision core: the pure functions that decide whether a fetched
 # artifact may run. The TypeScript shell gathers the evidence (signatures,
 # Merkle proofs, hashes), reduces each check to a Bool or a Nat, and asks
 # these defs, compiled to core.mjs, for the verdict. LAWS.bend states what

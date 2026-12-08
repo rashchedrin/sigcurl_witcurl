@@ -1,5 +1,5 @@
 // Hashing, canonical encoding and Ed25519 signatures. Everything here is a
-// thin wrapper over node:crypto (OpenSSL); dcurl implements no primitive.
+// thin wrapper over node:crypto (OpenSSL); sigcurl implements no primitive.
 
 import * as crypto from "node:crypto";
 

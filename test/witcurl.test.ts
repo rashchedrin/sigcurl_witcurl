@@ -198,7 +198,7 @@ test("recursive: a nested curl | sh inside a witnessed script goes through witcu
   const bin = path.join(import.meta.dirname, "..", "bin");
   // async: the nodes and the site live in this process and must keep serving
   const run = (k = "outer") => new Promise<{ stdout: string; stderr: string }>((ok) => {
-    const c = spawn("sh", ["-c", `witcurl ${site}/s/${k}.sh | sh`], { env: { ...process.env, DCURL_HOME: h.dir, PATH: `${bin}:${process.env.PATH}` } });
+    const c = spawn("sh", ["-c", `witcurl ${site}/s/${k}.sh | sh`], { env: { ...process.env, SIGCURL_HOME: h.dir, PATH: `${bin}:${process.env.PATH}` } });
     let stdout = "";
     let stderr = "";
     c.stdout.on("data", (d) => (stdout += d));

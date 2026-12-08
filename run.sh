@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# dcurl in one command.
-#   ./run.sh <dcurl args>     the CLI (./run.sh help)
+# sigcurl in one command.
+#   ./run.sh <sigcurl args>     the CLI (./run.sh help)
 #   ./run.sh witcurl <args>   witcurl, the witnessed curl | sh (./run.sh witcurl help)
 #   ./run.sh doctor           check that every dependency is installed
 #   ./run.sh test             the test suite
@@ -22,13 +22,13 @@ bend() {
   BEND_NO_TELEMETRY=1 "$BUN" --no-env-file "$BEND_SRC" "$@"
 }
 
-need node "Node.js 24+ runs dcurl"
+need node "Node.js 24+ runs sigcurl"
 case "${1:-}" in
   doctor)
     # name, needed for, install hint
     ok=0
     check() { if command -v "$1" >/dev/null 2>&1; then printf '  ok       %-11s %s\n' "$1" "$2"; else printf '  MISSING  %-11s %s  (%s)\n' "$1" "$2" "$3"; [ "$4" = required ] && ok=1; fi; return 0; }
-    check node       "runs dcurl and witcurl"          "sudo apt install nodejs (24+)" required
+    check node       "runs sigcurl and witcurl"          "sudo apt install nodejs (24+)" required
     check bwrap      "the sandbox"                     "sudo apt install bubblewrap" required
     check shellcheck "--lint (warn by default)"        "sudo apt install shellcheck" optional
     [ -x "$BUN" ] && echo "  ok       bun         Bend2 (./run.sh laws, build-core)" || echo "  MISSING  bun         Bend2 (see INSTALL.md)"
@@ -37,7 +37,7 @@ case "${1:-}" in
     ;;
   test)
     cd "$DIR"
-    need bwrap "bubblewrap is dcurl's sandbox"
+    need bwrap "bubblewrap is sigcurl's sandbox"
     shift
     exec node --test "${@:-test/}"
     ;;

@@ -1,7 +1,7 @@
 // ShellCheck on the verified bytes, before they run. ShellCheck is a
 // linter: it finds bugs (unquoted variables, `rm -rf $DIR/` with an empty
 // DIR, broken conditions), not malice; a deliberately evil script passes
-// it clean. So it sits outside the proven core and can only make dcurl
+// it clean. So it sits outside the proven core and can only make sigcurl
 // stricter: `warn` (the default) prints what it finds, `strict` refuses a
 // script with errors or warnings, `off` skips it. ShellCheck itself parses
 // untrusted input, so it runs in the same bubblewrap sandbox as scripts.
@@ -25,7 +25,7 @@ export function lintMode(s: string | undefined, fallback: LintMode = "warn"): Li
 }
 
 function findShellcheck(): string | null {
-  const env = process.env.DCURL_SHELLCHECK;
+  const env = process.env.SIGCURL_SHELLCHECK;
   if (env) return fs.existsSync(env) ? path.resolve(env) : null;
   for (const d of (process.env.PATH ?? "").split(":")) {
     const p = path.join(d, "shellcheck");
@@ -64,14 +64,14 @@ export function lintGate(blob: Buffer, mode: LintMode, say: (s: string) => void 
   const r = lint(blob);
   if (!r.available) {
     say(`  lint: ${r.why}`);
-    if (mode === "strict") say("dcurl: REFUSED: --lint strict needs ShellCheck");
+    if (mode === "strict") say("sigcurl: REFUSED: --lint strict needs ShellCheck");
     return mode !== "strict";
   }
   const serious = r.findings.filter((f) => f.level === "error" || f.level === "warning");
   for (const f of r.findings) say(`  lint ${f.level} SC${f.code} line ${f.line}: ${f.message}`);
   say(`  lint: ShellCheck ${r.findings.length === 0 ? "found nothing" : `found ${serious.length} error(s)/warning(s), ${r.findings.length - serious.length} note(s)`} (a linter: it finds bugs, not malice)`);
   if (mode === "strict" && serious.length > 0) {
-    say("dcurl: REFUSED: --lint strict and ShellCheck found errors or warnings");
+    say("sigcurl: REFUSED: --lint strict and ShellCheck found errors or warnings");
     return false;
   }
   return true;

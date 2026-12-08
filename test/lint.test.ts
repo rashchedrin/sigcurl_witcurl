@@ -26,14 +26,14 @@ const CLEAN = Buffer.from("#!/bin/sh\necho hi\n");
 const RISKY = Buffer.from("#!/bin/sh\nrm -rf $DIR/\n");
 
 function withShellcheck<T>(bin: string | undefined, f: () => T): T {
-  const old = process.env.DCURL_SHELLCHECK;
-  if (bin === undefined) delete process.env.DCURL_SHELLCHECK;
-  else process.env.DCURL_SHELLCHECK = bin;
+  const old = process.env.SIGCURL_SHELLCHECK;
+  if (bin === undefined) delete process.env.SIGCURL_SHELLCHECK;
+  else process.env.SIGCURL_SHELLCHECK = bin;
   try {
     return f();
   } finally {
-    if (old === undefined) delete process.env.DCURL_SHELLCHECK;
-    else process.env.DCURL_SHELLCHECK = old;
+    if (old === undefined) delete process.env.SIGCURL_SHELLCHECK;
+    else process.env.SIGCURL_SHELLCHECK = old;
   }
 }
 

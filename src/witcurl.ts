@@ -1,5 +1,5 @@
 // witcurl: "logging curl", for sites that only offer curl | sh. It cannot
-// tell who wrote the script, so it gives weaker guarantees than dcurl:
+// tell who wrote the script, so it gives weaker guarantees than sigcurl:
 // only that everybody gets the same bytes, and that a public, signed,
 // append-only record says which bytes and when. witcurl fetches the URL itself
 // and asks every log node to fetch it too. Each node signs what it saw and

@@ -39,7 +39,7 @@ test("left alone: plain downloads, comments, pipes to other programs", () => {
 test("the chain of running scripts travels with each nested call", () => {
   const r = rewrite("curl https://a | sh\nwget -qO- https://b | bash\n", ["00112233aabbccdd", "deadbeefdeadbeef"]);
   assert.equal(r.count, 2);
-  assert.match(r.text, /^DCURL_CHAIN=00112233aabbccdd,deadbeefdeadbeef witcurl https:\/\/a \| sh$/m);
+  assert.match(r.text, /^SIGCURL_CHAIN=00112233aabbccdd,deadbeefdeadbeef witcurl https:\/\/a \| sh$/m);
 });
 
 test("rewrite <dir> finds shell-ish files, dry run by default, --write changes them", () => {
@@ -60,22 +60,22 @@ test("rewrite <dir> finds shell-ish files, dry run by default, --write changes t
 });
 
 test("no depth limit, only loops are refused", () => {
-  const old = process.env.DCURL_CHAIN;
+  const old = process.env.SIGCURL_CHAIN;
   try {
     // a hundred distinct scripts deep is fine
-    process.env.DCURL_CHAIN = Array.from({ length: 100 }, (_, i) => i.toString(16).padStart(16, "0")).join(",");
+    process.env.SIGCURL_CHAIN = Array.from({ length: 100 }, (_, i) => i.toString(16).padStart(16, "0")).join(",");
     const a = Buffer.from("curl https://a | sh");
     const out = prepare(a, true, () => {})!.toString();
-    assert.match(out, new RegExp(`DCURL_CHAIN=.*,${chainId(a)} witcurl https://a`));
+    assert.match(out, new RegExp(`SIGCURL_CHAIN=.*,${chainId(a)} witcurl https://a`));
     // a script already running above is a loop
-    process.env.DCURL_CHAIN = `0000000000000001,${chainId(a)},0000000000000002`;
+    process.env.SIGCURL_CHAIN = `0000000000000001,${chainId(a)},0000000000000002`;
     const said: string[] = [];
     assert.equal(prepare(a, true, (s) => said.push(s)), null);
     assert.match(said.join(""), /loop/);
-    delete process.env.DCURL_CHAIN;
+    delete process.env.SIGCURL_CHAIN;
     assert.equal(prepare(a, false, () => {})!.toString(), "curl https://a | sh");
   } finally {
-    if (old === undefined) delete process.env.DCURL_CHAIN;
-    else process.env.DCURL_CHAIN = old;
+    if (old === undefined) delete process.env.SIGCURL_CHAIN;
+    else process.env.SIGCURL_CHAIN = old;
   }
 });

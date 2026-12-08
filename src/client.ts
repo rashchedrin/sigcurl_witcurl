@@ -22,7 +22,7 @@ export type Lock = { packages: Record<string, LockEntry> };
 
 export class Home {
   dir: string;
-  constructor(dir = process.env.DCURL_HOME ?? path.join(os.homedir(), ".config", "dcurl")) {
+  constructor(dir = process.env.SIGCURL_HOME ?? path.join(os.homedir(), ".config", "sigcurl")) {
     this.dir = dir;
     fs.mkdirSync(path.join(dir, "state"), { recursive: true });
   }
@@ -258,7 +258,7 @@ export async function resolve(home: Home, name: string, opts: ResolveOpts = {}):
   let marks: Mark[] = [];
   const done = (event?: Envelope, hash?: string, blob?: Buffer): Resolution => ({ name, event, hash, blob, checks, verdict: Core.decide(checks), notes, marks });
   if (cfg.logs.length === 0) {
-    notes.push("no logs configured: dcurl log add <url> <key>");
+    notes.push("no logs configured: sigcurl log add <url> <key>");
     return done();
   }
   const views = await Promise.all(cfg.logs.map((l) => syncLog(home, l, cfg.max_age_s, opts.now)));
@@ -330,7 +330,7 @@ export async function resolve(home: Home, name: string, opts: ResolveOpts = {}):
 
   const locked = opts.lock?.packages[name];
   checks.trusted = b.publisher in home.trust() || locked?.publisher === b.publisher;
-  if (!checks.trusted) notes.push(`publisher ${b.publisher} is not trusted: dcurl trust ${b.publisher}`);
+  if (!checks.trusted) notes.push(`publisher ${b.publisher} is not trusted: sigcurl trust ${b.publisher}`);
   checks.lock = !locked || (locked.publisher === b.publisher && (locked.version !== b.version || (locked.content === b.content && locked.event === hash)));
   checks.ver = Core.versionOk(locked?.version ?? 0, b.version);
   // one honest log carrying the withdrawal is enough, as with key revocation

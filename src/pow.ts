@@ -20,7 +20,7 @@ function zeroBits(h: Buffer): number {
 }
 
 function work(e: Envelope, nonce: string): Buffer {
-  return sha256("dcurl-pow-v1\n" + canonical({ body: e.body, sig: e.sig } as unknown as Json) + "\n" + nonce);
+  return sha256("sigcurl-pow-v1\n" + canonical({ body: e.body, sig: e.sig } as unknown as Json) + "\n" + nonce);
 }
 
 export function powOk(e: Envelope, bits: number): boolean {

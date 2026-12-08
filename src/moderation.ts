@@ -1,4 +1,4 @@
-// Moderators, shared by dcurl and witcurl. Anyone may be a moderator: a key
+// Moderators, shared by sigcurl and witcurl. Anyone may be a moderator: a key
 // that logs verdicts on content hashes. A user counts the marks of the
 // moderators they trust, and optionally of those their moderators rate
 // well. Only each moderator's latest verdict counts. The Bend core's

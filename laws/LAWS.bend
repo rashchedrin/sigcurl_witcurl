@@ -1,4 +1,4 @@
-# dcurl's laws. The human states them; PROOF.bend must prove them, and
+# sigcurl's laws. The human states them; PROOF.bend must prove them, and
 # `bend laws/PROOF.bend --verdict` must print ALL PROOFS CHECK.
 #
 # The first four are about defs that run: src/core.ts calls them, compiled

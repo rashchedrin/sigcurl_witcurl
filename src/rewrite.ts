@@ -2,7 +2,7 @@
 // goes through witcurl instead. witcurl applies this to every script it hands
 // out, so a script that itself pipes a download into a shell gets that
 // download witnessed too, and so on at every level, with no depth limit.
-// Each rewritten call carries DCURL_CHAIN: the hashes of the scripts
+// Each rewritten call carries SIGCURL_CHAIN: the hashes of the scripts
 // already running above it. witcurl refuses only a script whose hash is
 // already in its chain, a loop (A runs B runs A), never a deep but finite
 // chain of distinct installers.
@@ -38,7 +38,7 @@ export type Rewrite = { text: string; count: number };
 
 // chain null: a file the user rewrites, run at top level, so no prefix
 export function rewrite(text: string, chain: string[] | null = []): Rewrite {
-  const call = (url: string) => (chain === null || chain.length === 0 ? `witcurl ${url}` : `DCURL_CHAIN=${chain.join(",")} witcurl ${url}`);
+  const call = (url: string) => (chain === null || chain.length === 0 ? `witcurl ${url}` : `SIGCURL_CHAIN=${chain.join(",")} witcurl ${url}`);
   let count = 0;
   const swap = (segment: string): string | null => {
     // words before the fetcher that leave it the command: a Dockerfile
@@ -83,9 +83,9 @@ export function rewrite(text: string, chain: string[] | null = []): Rewrite {
   return { text: lines.join("\n"), count };
 }
 
-// the scripts running above this call, from DCURL_CHAIN
+// the scripts running above this call, from SIGCURL_CHAIN
 export function currentChain(): string[] {
-  return (process.env.DCURL_CHAIN ?? "").split(",").filter((h) => /^[0-9a-f]{16}$/.test(h));
+  return (process.env.SIGCURL_CHAIN ?? "").split(",").filter((h) => /^[0-9a-f]{16}$/.test(h));
 }
 
 // a script's short id in a chain
@@ -93,7 +93,7 @@ export function chainId(blob: Buffer): string {
   return sha256hex(blob).slice(0, 16);
 }
 
-// what dcurl and witcurl do to a script before handing it out: refuse a
+// what sigcurl and witcurl do to a script before handing it out: refuse a
 // loop, else rewrite its nested downloads (unless asked not to) so each
 // carries the chain with this script added
 export function prepare(blob: Buffer, enabled: boolean, say: (s: string) => void = (s) => console.error(s)): Buffer | null {

@@ -9,7 +9,7 @@ import { lintGate, lintMode } from "./lint.ts";
 import { prepare, rewritePath } from "./rewrite.ts";
 import { runSandboxed } from "./sandbox.ts";
 
-const HELP = `witcurl: curl | sh, witnessed by the dcurl log network
+const HELP = `witcurl: curl | sh, witnessed by the sigcurl log network
 
   witcurl <url> | sh                     fetch; print it only once the network
                                        witnessed the same bytes (else nothing)
@@ -20,7 +20,7 @@ const HELP = `witcurl: curl | sh, witnessed by the dcurl log network
       --lint off|warn|strict  ShellCheck first (default warn; strict refuses
                          errors and warnings). A linter: bugs, not malice.
 
-      --no-keep          do not keep a copy in $DCURL_HOME/evidence/ (kept by
+      --no-keep          do not keep a copy in $SIGCURL_HOME/evidence/ (kept by
                          default: the network stores only hashes)
       --no-rewrite       keep nested curl | sh calls as they are (by default
                          they are rewritten to witcurl, at every level)
@@ -36,9 +36,9 @@ const HELP = `witcurl: curl | sh, witnessed by the dcurl log network
   witcurl mark <sha256> malicious|clean --key <mod.json> [--note text]
   witcurl rate <moderator-pubkey> <-1|0|1> --key <you.json>
 
-witcurl uses dcurl's logs and quorum (dcurl log add, dcurl quorum). It proves
+witcurl uses sigcurl's logs and quorum (sigcurl log add, sigcurl quorum). It proves
 that everyone was served the same bytes, and when; it cannot tell you who
-wrote them. Prefer dcurl wherever the publisher offers it.`;
+wrote them. Prefer sigcurl wherever the publisher offers it.`;
 
 type Args = { pos: string[]; flags: Map<string, string[]>; rest: string[] };
 
@@ -63,9 +63,9 @@ function parse(argv: string[]): Args {
 const flag = (a: Args, k: string) => a.flags.get(k)?.at(-1);
 
 function loadKey(f: string | undefined): KeyPair {
-  if (!f) throw new Error("--key <file.json> is required (dcurl keygen makes one)");
+  if (!f) throw new Error("--key <file.json> is required (sigcurl keygen makes one)");
   const k = JSON.parse(fs.readFileSync(f, "utf8")) as KeyPair;
-  if (!isHex(k.pub, 32) || !isHex(k.priv, 32)) throw new Error(`${f} is not a dcurl key`);
+  if (!isHex(k.pub, 32) || !isHex(k.priv, 32)) throw new Error(`${f} is not a sigcurl key`);
   return k;
 }
 

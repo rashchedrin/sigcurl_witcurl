@@ -1,12 +1,12 @@
-# dcurl
+# sigcurl
 
 `curl https://x.sh | sh` runs whatever bytes one server sends, at that moment,
-to whoever asks. dcurl runs a script only after **several independent logs
+to whoever asks. sigcurl runs a script only after **several independent logs
 agree** that a **publisher you trust** published **exactly these bytes**, as
 the **newest release you haven't already moved past**, signed with a **key the
 publisher hasn't revoked**. Then it runs the script **in a sandbox**.
 
-There is no blockchain. Like Certificate Transparency, dcurl uses a few
+There is no blockchain. Like Certificate Transparency, sigcurl uses a few
 independently run, append-only Merkle logs. Anyone can check them, and nobody
 has to agree on consensus. The core object is the **publication event**: a
 signed statement that `name@version` is the blob with this sha256.
@@ -15,7 +15,7 @@ signed statement that `name@version` is the blob with this sha256.
 
 | Tool | For | Install |
 |---|---|---|
-| Node.js 24+ | dcurl and witcurl themselves (no npm packages) | `sudo apt install nodejs` |
+| Node.js 24+ | sigcurl and witcurl themselves (no npm packages) | `sudo apt install nodejs` |
 | bubblewrap | the sandbox, and sandboxing ShellCheck | `sudo apt install bubblewrap` |
 | ShellCheck | `--lint` (optional; `--lint strict` requires it) | `sudo apt install shellcheck` |
 | Bun 1.4.5 + Bend2 | checking laws, rebuilding `core.mjs` (developers only) | see INSTALL.md |
@@ -46,13 +46,13 @@ A quick tour, on one machine:
 ./run.sh publish install.sh --name hello --version 1 --key sign.json --publisher <id>
 ./run.sh trust <id> "hello's author"
 ./run.sh run hello -- --flag      # verify, then run sandboxed
-./run.sh lock hello               # pin it in ./dcurl.lock
+./run.sh lock hello               # pin it in ./sigcurl.lock
 ```
 
 ## How it works
 
 - **Content addressing.** An event names the artifact by its sha256. Any mirror
-  can serve the bytes, and dcurl rejects any bytes that don't hash to that value.
+  can serve the bytes, and sigcurl rejects any bytes that don't hash to that value.
 - **Publisher signatures and keys.** A publisher is identified by its genesis
   root key. The root key adds, revokes and rotates the signing keys, through
   logged key events that form a hash chain. **A revocation is permanent.** It
@@ -67,10 +67,10 @@ A quick tour, on one machine:
     name chain (the `prev` hash and a strictly rising version) and the key
     history are replayed locally.
 - **Quorum.** At least `quorum` logs (default 2) must name the same event as
-  the newest release. If a newer release lacks a quorum, dcurl refuses rather
+  the newest release. If a newer release lacks a quorum, sigcurl refuses rather
   than fall back to an older one, so a log that withholds updates (a "freeze")
   cannot pin you to an old version.
-- **Freshness.** dcurl refuses STHs older than `max_age_s` (default 1h), STHs
+- **Freshness.** sigcurl refuses STHs older than `max_age_s` (default 1h), STHs
   from the future, and logs that shrink.
 - **Gossip.** Every node keeps the STHs it has seen of every log. Nodes pull
   STHs from their peers and run consistency checks on them. Clients push their
@@ -78,12 +78,12 @@ A quick tour, on one machine:
   log that contradict each other prove that the log showed different histories
   to different parties (equivocation). That log is then excluded, and the
   release is refused.
-- **Lockfile.** `dcurl.lock` pins the publisher, version, content hash and
-  event hash of each package. dcurl refuses:
+- **Lockfile.** `sigcurl.lock` pins the publisher, version, content hash and
+  event hash of each package. sigcurl refuses:
   - a different publisher;
   - the same version with other bytes;
   - any version older than the pinned one (no rollback).
-- **Withdrawing a release.** `dcurl withdraw name@v` logs a signed
+- **Withdrawing a release.** `sigcurl withdraw name@v` logs a signed
   withdrawal, which must come from a key that is still active. A withdrawn
   release never runs again: `latest` skips it, and asking for it by version
   is refused. One honest log carrying the withdrawal is enough. Revoking a
@@ -155,7 +155,7 @@ AI-written, and only `--verdict`'s kernel has a Lean proof. The
 
 `witcurl https://example.com/install | sh` stands in for `curl ... | sh` when the
 site gives you nothing better. The name means *logging curl*. It is kept
-separate from dcurl on purpose, because its guarantees are weaker.
+separate from sigcurl on purpose, because its guarantees are weaker.
 
 1. witcurl downloads the script.
 2. It asks every log node to download it too. Each node fetches a given URL
@@ -174,7 +174,7 @@ separate from dcurl on purpose, because its guarantees are weaker.
 
 **What this buys you.** A site, CDN or MITM can no longer quietly serve a
 backdoor to just you: one differing witness blocks the run, and your copy is
-kept in `$DCURL_HOME/evidence/` (witcurl keeps a copy of every script; `witcurl prove <file>` shows its signed witnesses). If it serves the backdoor to *everyone*,
+kept in `$SIGCURL_HOME/evidence/` (witcurl keeps a copy of every script; `witcurl prove <file>` shows its signed witnesses). If it serves the backdoor to *everyone*,
 even briefly, the network holds signed, timestamped records from many
 independent witnesses of exactly which bytes (by hash): a public record of the
 attack.
@@ -187,9 +187,9 @@ attack.
   tokens) always mismatch, so witcurl refuses them.
 - A node that lies about what it saw can block runs (a DoS), but its lie is
   signed and logged.
-- Prefer dcurl when the publisher offers it.
+- Prefer sigcurl when the publisher offers it.
 
-**Moderators** (dcurl uses the same ones, as its 11th check, `clean`).
+**Moderators** (sigcurl uses the same ones, as its 11th check, `clean`).
 Anyone can be a moderator: a key that logs `verdict` marks
 (`witcurl mark <sha256> malicious|clean`). Marks are permanent log entries, so a
 moderator's whole track record is public.
@@ -221,7 +221,7 @@ moderator's whole track record is public.
 
 ## ShellCheck (a linter, not a malware scanner)
 
-Before `cat`, `run` or `verify` hands over the bytes, dcurl and witcurl run
+Before `cat`, `run` or `verify` hands over the bytes, sigcurl and witcurl run
 ShellCheck on them, inside the same bubblewrap sandbox as the scripts.
 ShellCheck parses untrusted input too.
 
@@ -239,24 +239,24 @@ Install it from Ubuntu's signed archive with `sudo apt install shellcheck`.
 
 ## Abuse and failure
 
-What dcurl and witcurl do so that the network is neither a weapon nor a
-free-for-all. The limits are defaults; `dcurl node` takes flags for them.
+What sigcurl and witcurl do so that the network is neither a weapon nor a
+free-for-all. The limits are defaults; `sigcurl node` takes flags for them.
 
 | Abuse | Mitigation |
 |---|---|
 | Using the nodes as free file hosting (illegal content, warez) | A blob is served only after a logged *publish* names it (a publisher identity with proof of work and a quota), and only as a download (`attachment`, `nosniff`, CSP `sandbox`), never as a web page. Uploads nobody publishes are deleted after 1 hour. |
 | A site that offers `curl … \| sh` for illegal content (witcurl) | Nodes store only the hash and the signed witness, never the bytes, and serve nothing. Users get the script from the site itself, as with plain curl. Hashes on the operator's `--denylist` file, or taken down, are not witnessed at all, so witcurl gets no quorum and refuses them. |
 | Anonymous moderators making nodes store something | A verdict never makes a node store bytes. An operator may run an archive of their own (`--keep-evidence 1`). It holds only small text shell scripts (256 KB, UTF-8, no binary), is never served, and keeps a script past 90 days only for a malicious verdict by a moderator that operator named (`--archive-moderator`). |
-| Evidence without anyone storing it centrally | witcurl keeps a copy of every script you were served in `$DCURL_HOME/evidence/` (`--no-keep` to skip). `witcurl prove <file>` shows the signed witnesses of those exact bytes from verified logs: which URL served them, when, and to which nodes. Anyone can check them; nobody can fake them. |
+| Evidence without anyone storing it centrally | witcurl keeps a copy of every script you were served in `$SIGCURL_HOME/evidence/` (`--no-keep` to skip). `witcurl prove <file>` shows the signed witnesses of those exact bytes from verified logs: which URL served them, when, and to which nodes. Anyone can check them; nobody can fake them. |
 | Hiding data in log entries | Entries are capped at 8 KB, free-text fields at 500 to 1000 characters, and envelopes reject unknown fields. |
-| Illegal content that did get published | `dcurl takedown <sha256>`: the operator deletes the bytes from its mirror and logs a signed takedown entry. The node then refuses to store, serve or re-publish those bytes, including after a restart. The hash and the history stay, so removal is public, not silent. Each operator decides for its own mirror. |
+| Illegal content that did get published | `sigcurl takedown <sha256>`: the operator deletes the bytes from its mirror and logs a signed takedown entry. The node then refuses to store, serve or re-publish those bytes, including after a restart. The hash and the history stay, so removal is public, not silent. Each operator decides for its own mirror. |
 | Filling a node's disk | 16 MB per blob, 512 MB per publisher, 10 GB per node. |
 | Spam identities, verdicts and ratings (Sybil) | Proof of work: 20 bits, about a second of CPU, for every new publisher, verdict and rating. Reputation counts only ratings from moderators you already trust, so a crowd of fake raters adds nothing. |
 | Flooding a node | Per client address, per minute: 1200 reads, 60 writes, 20 witness requests, 512 MB of blobs. Header and request timeouts, a connection cap, and size checks before a body is read. Merkle proofs use cached subtrees, so a request costs O(log² n) hashes, not a rehash of the log. |
 | Replaying tree heads to make a node hammer its peers | Each pair of heads is compared once. |
 | Using our nodes to DDoS someone else (witcurl) | A node fetches only URLs the same host tells users to pipe into a shell. Limits: once a minute per URL, 30 an hour per host, 600 an hour per node, 8 at a time. Redirects must stay on the same host. A host that did not endorse a URL is not asked again for 10 minutes, and its endorsement page is fetched at most once per 5 minutes. Private, loopback and link-local addresses are refused at every DNS answer and redirect. |
 | A hostile log or mirror sending endless data | The client reads at most 64 MB of JSON, and at most the event's declared size for a blob. |
-| A script that fetches itself forever | Nested calls carry `DCURL_CHAIN`, the hashes of the scripts running above them. A script already in its own chain is a loop and is refused. There is no depth limit. |
+| A script that fetches itself forever | Nested calls carry `SIGCURL_CHAIN`, the hashes of the scripts running above them. A script already in its own chain is a loop and is refused. There is no depth limit. |
 | A moderator's mistake | Moderators can change a verdict. Only their latest one counts; earlier ones stay in the log as history. On a tie, malicious wins. |
 
 The rate-limit decision is the Bend core's `admit`, and the law
@@ -274,7 +274,7 @@ other item in this table is tested (`test/abuse.test.ts`), not proven.
 ## Nested curl | sh, rewritten
 
 A script that itself runs `curl ... | sh` would undo all of this. So every
-script dcurl and witcurl hand out is rewritten first, and every download it
+script sigcurl and witcurl hand out is rewritten first, and every download it
 pipes into a shell goes through witcurl. This covers:
 - `curl | sh` and `wget -qO- | bash`, with or without `sudo`;
 - `sh -c "$(curl ...)"`;
@@ -285,7 +285,7 @@ Each nested witcurl rewrites what it hands out too, so this applies at every
 level, with no depth limit. Only loops are refused: a script whose hash
 is already running above it. `--no-rewrite` turns it off.
 
-With `run --net`, the sandbox gets a read-only dcurl and a throwaway copy
+With `run --net`, the sandbox gets a read-only sigcurl and a throwaway copy
 of your trust settings for the nested calls. Without `--net` the nested
 calls simply fail, so nothing runs unverified.
 
@@ -299,7 +299,7 @@ Add `--write` to apply it. Downloads saved to a file and run later
 
 ## Threat model
 
-**dcurl defends against:**
+**sigcurl defends against:**
 
 - a compromised download server or mirror, and MITM (content hash);
 - a forged release (signature + publisher trust);
@@ -313,19 +313,19 @@ Add `--write` to apply it. Downloads saved to a file and run later
 - silent targeted attacks: every release is public in several logs, so
   serving a backdoor to just one victim leaves evidence.
 
-**dcurl cannot fix:**
+**sigcurl cannot fix:**
 
-- **A malicious or coerced publisher.** dcurl proves *who* published *what*,
+- **A malicious or coerced publisher.** sigcurl proves *who* published *what*,
   not that it is safe. The sandbox limits the damage, and the logs make the
   release public and attributable, but it still ran.
-- **Trust-on-first-use mistakes.** If you `dcurl trust` the wrong publisher id,
+- **Trust-on-first-use mistakes.** If you `sigcurl trust` the wrong publisher id,
   everything verifies. Get ids out of band.
 - **Colluding logs.** If `quorum` or more logs collude and you never gossip
   with an honest node, they can show you a consistent fake view. Pick
   independent operators and raise the quorum.
 - **Sybil and eclipse attacks.** If an attacker controls your whole network
   view, including your config of logs and gossip peers, gossip finds nothing.
-  dcurl has no global membership. You choose the logs.
+  sigcurl has no global membership. You choose the logs.
 - **Stolen root keys.** If an attacker gets the root key and rotates it before
   the publisher does, the publisher loses the identity. Keep root keys offline.
 - **Revocation lag.** Releases signed by a stolen key verify until the
@@ -336,7 +336,7 @@ Add `--write` to apply it. Downloads saved to a file and run later
 - **Unmonitored logs.** Nobody is alerted to a release they didn't make unless
   someone watches the logs. Publishers should watch their own names.
 - **Clock attacks** on the freshness window, and **DoS**: an unavailable
-  quorum means dcurl refuses, which is safe but annoying.
+  quorum means sigcurl refuses, which is safe but annoying.
 
 ## Layout
 
@@ -347,9 +347,9 @@ laws/core.mjs     core.bend compiled (generated)
 src/merkle.ts     RFC 9162 trees and proofs       src/events.ts    events, keys, STHs
 src/node.ts       log node + gossip               src/client.ts    verifying client
 src/publisher.ts  publisher side                  src/sandbox.ts   bubblewrap
-src/cli.ts        the dcurl CLI                   INSTALL.md       how Bend2 was installed
+src/cli.ts        the sigcurl CLI                   INSTALL.md       how Bend2 was installed
 src/witcurl.ts      witcurl client, moderators        src/witness.ts   guarded fetching for witnesses
-src/witcurl_cli.ts  the witcurl CLI                   bin/dcurl, bin/witcurl  wrappers to put on PATH
+src/witcurl_cli.ts  the witcurl CLI                   bin/sigcurl, bin/witcurl  wrappers to put on PATH
 src/lint.ts       ShellCheck gate                 src/rewrite.ts   nested curl | sh to witcurl
 src/moderation.ts moderators, reputation          src/limits.ts    rate limits (Bend admit)
 src/pow.ts        proof of work

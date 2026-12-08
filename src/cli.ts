@@ -1,5 +1,5 @@
-// dcurl: run a script from the web only once independent logs agree that
-// its publisher published exactly these bytes. Usage: dcurl help.
+// sigcurl: run a script from the web only once independent logs agree that
+// its publisher published exactly these bytes. Usage: sigcurl help.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -14,55 +14,55 @@ import * as WitcurlCli from "./witcurl_cli.ts";
 import { runSandboxed } from "./sandbox.ts";
 import { seal, type PublishBody, type TakedownBody } from "./events.ts";
 
-const HELP = `dcurl: a verified replacement for curl | sh
+const HELP = `sigcurl: a verified replacement for curl | sh
 
 Versions: <name>, <name>@latest, <name>@<n>, <name>@sha256:<hex>.
 
 Client:
-  dcurl log add <url> <log-pubkey>       trust a log (add several)
-  dcurl log list
-  dcurl quorum <n>                       logs that must agree (default 2)
-  dcurl trust <publisher-id> [label]     trust a publisher
-  dcurl untrust <publisher-id>
-  dcurl verify <name>[@<v>]              verify, print the report, run nothing
-  dcurl fetch <name>[@<v>] -o <file>     verify, then save the bytes
-  dcurl cat <name>[@<v>]                 verify, then print the bytes (for | sh)
-  dcurl <name>[@<v>]                     the same as cat: dcurl service/file | sh
-  dcurl run <name>[@<v>] [opts] [-- args] verify, then run in a bwrap sandbox
+  sigcurl log add <url> <log-pubkey>       trust a log (add several)
+  sigcurl log list
+  sigcurl quorum <n>                       logs that must agree (default 2)
+  sigcurl trust <publisher-id> [label]     trust a publisher
+  sigcurl untrust <publisher-id>
+  sigcurl verify <name>[@<v>]              verify, print the report, run nothing
+  sigcurl fetch <name>[@<v>] -o <file>     verify, then save the bytes
+  sigcurl cat <name>[@<v>]                 verify, then print the bytes (for | sh)
+  sigcurl <name>[@<v>]                     the same as cat: sigcurl service/file | sh
+  sigcurl run <name>[@<v>] [opts] [-- args] verify, then run in a bwrap sandbox
       --net            give the script the network
       --rw <dir>       bind <dir> read-write (repeatable)
       --ro <dir>       bind <dir> read-only (repeatable)
-  dcurl lock <name>[@<v>]                verify, then pin it in ./dcurl.lock
-  Common: --lock <file> (default ./dcurl.lock when present)
+  sigcurl lock <name>[@<v>]                verify, then pin it in ./sigcurl.lock
+  Common: --lock <file> (default ./sigcurl.lock when present)
           --min-reputation <n>  also count moderators your moderators rate >= n
           --no-rewrite     keep nested curl | sh as is (default: rewritten to witcurl)
           --lint off|warn|strict  ShellCheck before cat/run/verify (default warn;
                    strict refuses errors and warnings). It finds bugs, not malice.
 
 Moderators (shared with witcurl):
-  dcurl mod trust <pubkey> [label] | untrust <pubkey> | list
-  dcurl mark <sha256> malicious|clean --key <mod.json> [--note text]
-  dcurl rate <moderator-pubkey> <-1|0|1> --key <you.json>
+  sigcurl mod trust <pubkey> [label] | untrust <pubkey> | list
+  sigcurl mark <sha256> malicious|clean --key <mod.json> [--note text]
+  sigcurl rate <moderator-pubkey> <-1|0|1> --key <you.json>
 
 Publisher:
-  dcurl keygen <out.json>                a new Ed25519 key pair
-  dcurl genesis --root <root.json>       create the publisher identity
-  dcurl key add|revoke|rotate <pubkey> --root <root.json>
-  dcurl publish <file> --name <n> --version <v> --key <signer.json> --publisher <id>
-  dcurl withdraw <name>@<v> --key <signer.json> --publisher <id> [--reason text]
+  sigcurl keygen <out.json>                a new Ed25519 key pair
+  sigcurl genesis --root <root.json>       create the publisher identity
+  sigcurl key add|revoke|rotate <pubkey> --root <root.json>
+  sigcurl publish <file> --name <n> --version <v> --key <signer.json> --publisher <id>
+  sigcurl withdraw <name>@<v> --key <signer.json> --publisher <id> [--reason text]
                                          withdraw one release, for good
 
 Log node:
-  dcurl node --dir <dir> --port <p> [--host 127.0.0.1] [--peer <url>=<pubkey>]... [--gossip-ms 10000]
+  sigcurl node --dir <dir> --port <p> [--host 127.0.0.1] [--peer <url>=<pubkey>]... [--gossip-ms 10000]
              [--allow-private-targets 1]   (witcurl may witness private addresses: tests only)
              [--pow-bits 20] [--max-blob-mb 16] [--disk-quota-gb 10] [--publisher-quota-mb 512]
              [--denylist <file of sha256>]
              [--keep-evidence 1 [--archive-moderator <pubkey>]...]   (an archive of your own:
              small text scripts, never served, kept past 90 days only for your moderators)
-  dcurl takedown <sha256> --node-dir <dir> --node <url> --reason <text>
+  sigcurl takedown <sha256> --node-dir <dir> --node <url> --reason <text>
                                          operator: drop bytes from your mirror, in public
 
-Environment: DCURL_HOME (default ~/.config/dcurl).`;
+Environment: SIGCURL_HOME (default ~/.config/sigcurl).`;
 
 type Args = { pos: string[]; flags: Map<string, string[]>; rest: string[] };
 
@@ -95,7 +95,7 @@ const need = (a: Args, k: string) => {
 
 function loadKey(f: string): KeyPair {
   const k = JSON.parse(fs.readFileSync(f, "utf8")) as KeyPair;
-  if (!isHex(k.pub, 32) || !isHex(k.priv, 32)) throw new Error(`${f} is not a dcurl key`);
+  if (!isHex(k.pub, 32) || !isHex(k.priv, 32)) throw new Error(`${f} is not a sigcurl key`);
   return k;
 }
 
@@ -115,20 +115,20 @@ function target(s: string | undefined): { name: string; version?: number; conten
 function lockFile(a: Args): string | undefined {
   const f = flag(a, "lock");
   if (f) return f;
-  return fs.existsSync("dcurl.lock") ? "dcurl.lock" : undefined;
+  return fs.existsSync("sigcurl.lock") ? "sigcurl.lock" : undefined;
 }
 
 function report(r: Resolution): void {
   const b = r.event?.body as PublishBody | undefined;
   if (b) {
-    console.error(`dcurl: ${b.name}@${b.version}  sha256 ${b.content}`);
+    console.error(`sigcurl: ${b.name}@${b.version}  sha256 ${b.content}`);
     console.error(`       publisher ${b.publisher}`);
   }
   if (r.event) for (const [k, v] of Object.entries(r.checks)) console.error(`  ${v ? "ok  " : "FAIL"} ${k}`);
   for (const m of r.marks) console.error(`  mark ${m.malicious ? "MALICIOUS" : "clean"} by ${keyId(m.moderator).slice(0, 16)}${m.trusted ? " (trusted)" : ""}${m.current ? "" : " (superseded)"}${m.note ? ": " + m.note : ""}`);
   for (const n of r.notes) console.error(`  note: ${n}`);
-  if (!r.event) console.error(`dcurl: REFUSED: no verifiable release of ${r.name}`);
-  else console.error(r.verdict.run ? "dcurl: VERIFIED" : `dcurl: REFUSED: ${r.verdict.reason}`);
+  if (!r.event) console.error(`sigcurl: REFUSED: no verifiable release of ${r.name}`);
+  else console.error(r.verdict.run ? "sigcurl: VERIFIED" : `sigcurl: REFUSED: ${r.verdict.reason}`);
 }
 
 async function verified(home: Home, a: Args): Promise<Resolution> {
@@ -154,7 +154,7 @@ export async function main(argv: string[]): Promise<number> {
       const cfg = home.config();
       if (a.pos[1] === "add") {
         const [url, key] = [a.pos[2], a.pos[3]];
-        if (!url || !isHex(key, 32)) throw new Error("dcurl log add <url> <64-hex log key>");
+        if (!url || !isHex(key, 32)) throw new Error("sigcurl log add <url> <64-hex log key>");
         cfg.logs = [...cfg.logs.filter((l) => l.url !== url), { url: url.replace(/\/$/, ""), key }];
         home.setConfig(cfg);
       }
@@ -164,13 +164,13 @@ export async function main(argv: string[]): Promise<number> {
     }
     case "quorum": {
       const n = Number(a.pos[1]);
-      if (!Number.isSafeInteger(n) || n < 1) throw new Error("dcurl quorum <n>");
+      if (!Number.isSafeInteger(n) || n < 1) throw new Error("sigcurl quorum <n>");
       home.setConfig({ ...home.config(), quorum: n });
       return 0;
     }
     case "trust": {
       const id = a.pos[1];
-      if (!isHex(id, 32)) throw new Error("dcurl trust <64-hex publisher id>");
+      if (!isHex(id, 32)) throw new Error("sigcurl trust <64-hex publisher id>");
       home.setTrust({ ...home.trust(), [id]: a.pos[2] ?? "" });
       return 0;
     }
@@ -186,7 +186,7 @@ export async function main(argv: string[]): Promise<number> {
       return lintGate(r.blob!, lintMode(flag(a, "lint"))) ? 0 : 1;
     }
     case "cat": {
-      // dcurl cat service/file | sh: verified bytes on stdout, nothing if refused
+      // sigcurl cat service/file | sh: verified bytes on stdout, nothing if refused
       const r = await verified(home, a);
       const body = r.verdict.run ? prepare(r.blob!, flag(a, "no-rewrite") !== "1") : null;
       if (!body || !lintGate(body, lintMode(flag(a, "lint")))) return 1;
@@ -203,11 +203,11 @@ export async function main(argv: string[]): Promise<number> {
       const r = await verified(home, a);
       if (!r.verdict.run) return 1;
       const b = r.event!.body as PublishBody;
-      const f = flag(a, "lock") ?? "dcurl.lock";
+      const f = flag(a, "lock") ?? "sigcurl.lock";
       const lock = readLock(f);
       lock.packages[b.name] = { publisher: b.publisher, version: b.version, content: b.content, event: r.hash! };
       writeLock(f, lock);
-      console.error(`dcurl: pinned ${b.name}@${b.version} in ${f}`);
+      console.error(`sigcurl: pinned ${b.name}@${b.version} in ${f}`);
       return 0;
     }
     case "run": {
@@ -218,7 +218,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     case "keygen": {
       const out = a.pos[1];
-      if (!out) throw new Error("dcurl keygen <out.json>");
+      if (!out) throw new Error("sigcurl keygen <out.json>");
       if (fs.existsSync(out)) throw new Error(`${out} exists`);
       const k = generateKey();
       fs.writeFileSync(out, JSON.stringify(k) + "\n", { mode: 0o600 });
@@ -232,7 +232,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     case "key": {
       const op = a.pos[1];
-      if (op !== "add" && op !== "revoke" && op !== "rotate") throw new Error("dcurl key add|revoke|rotate <pubkey> --root <root.json>");
+      if (op !== "add" && op !== "revoke" && op !== "rotate") throw new Error("sigcurl key add|revoke|rotate <pubkey> --root <root.json>");
       const key = a.pos[2];
       if (!isHex(key, 32)) throw new Error("bad pubkey");
       const root = loadKey(need(a, "root"));
@@ -241,7 +241,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     case "publish": {
       const file = a.pos[1];
-      if (!file) throw new Error("dcurl publish <file> ...");
+      if (!file) throw new Error("sigcurl publish <file> ...");
       const e = await Pub.publish(home.config(), need(a, "publisher"), loadKey(need(a, "key")), need(a, "name"), Number(need(a, "version")), fs.readFileSync(file));
       const b = e.body as PublishBody;
       console.log(`published ${b.name}@${b.version} sha256 ${b.content}`);
@@ -250,7 +250,7 @@ export async function main(argv: string[]): Promise<number> {
     case "takedown": {
       // signed with the node's own key, logged like any entry
       const content = a.pos[1];
-      if (!isHex(content, 32)) throw new Error("dcurl takedown <sha256> --node-dir <dir> --node <url> --reason <text>");
+      if (!isHex(content, 32)) throw new Error("sigcurl takedown <sha256> --node-dir <dir> --node <url> --reason <text>");
       const key = loadKey(path.join(need(a, "node-dir"), "log-key.json"));
       const body: TakedownBody = { kind: "takedown", content, reason: need(a, "reason"), signer: key.pub, time: Date.now() };
       const r = await fetch(`${need(a, "node")}/v1/submit`, { method: "POST", body: JSON.stringify(seal(body, key.priv)), headers: { "content-type": "application/json" } });
@@ -267,7 +267,7 @@ export async function main(argv: string[]): Promise<number> {
       return WitcurlCli.main(argv);
     case "withdraw": {
       const t = target(a.pos[1]);
-      if (t.version === undefined) throw new Error("dcurl withdraw <name>@<version>");
+      if (t.version === undefined) throw new Error("sigcurl withdraw <name>@<version>");
       const ev = await Pub.withdraw(home.config(), need(a, "publisher"), loadKey(need(a, "key")), t.name, t.version, flag(a, "reason") ?? "");
       console.log(`withdrew ${t.name}@${t.version} (event ${ev})`);
       return 0;
@@ -295,13 +295,13 @@ export async function main(argv: string[]): Promise<number> {
       const n = new LogNode(path.resolve(need(a, "dir")), peers, opts);
       const port = Number(need(a, "port"));
       await n.listen(port, flag(a, "host") ?? "127.0.0.1", Number(flag(a, "gossip-ms") ?? 10_000));
-      console.log(`dcurl log ${n.id}\n  key ${n.key.pub}\n  at  http://${flag(a, "host") ?? "127.0.0.1"}:${port}`);
+      console.log(`sigcurl log ${n.id}\n  key ${n.key.pub}\n  at  http://${flag(a, "host") ?? "127.0.0.1"}:${port}`);
       return new Promise(() => {});
     }
     default:
       // a bare name: the drop-in for curl ... | sh
       if (cmd.includes("/") || cmd.includes("@")) return main(["cat", ...argv]);
-      throw new Error(`unknown command ${cmd}; dcurl help`);
+      throw new Error(`unknown command ${cmd}; sigcurl help`);
   }
 }
 
@@ -309,7 +309,7 @@ if (import.meta.main) {
   main(process.argv.slice(2)).then(
     (code) => process.exit(code),
     (err) => {
-      console.error(`dcurl: ${(err as Error).message}`);
+      console.error(`sigcurl: ${(err as Error).message}`);
       process.exit(2);
     },
   );

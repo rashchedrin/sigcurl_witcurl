@@ -18,7 +18,7 @@ import * as Pub from "../src/publisher.ts";
 import { mark, rate, setModerators } from "../src/moderation.ts";
 import { bwrapArgs } from "../src/sandbox.ts";
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dcurl-test-"));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sigcurl-test-"));
 // cheap proof of work and roomy rate limits: these tests are not about abuse
 const TEST_OPTS = { powBits: 8, limitScale: 1000 };
 const nodes: LogNode[] = [];
@@ -236,7 +236,7 @@ test("a publisher can withdraw one release for good", async () => {
   await assert.rejects(Pub.withdraw(cfg, publisher, signer, "wd", 7, "x"), /no release/);
 });
 
-test("dcurl counts moderators too: a trusted malicious mark blocks a signed release", async () => {
+test("sigcurl counts moderators too: a trusted malicious mark blocks a signed release", async () => {
   await Pub.publish(cfg, publisher, signer, "modded", 1, SCRIPT_V1);
   const h = home();
   const mod = generateKey();

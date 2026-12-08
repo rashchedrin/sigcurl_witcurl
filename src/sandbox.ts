@@ -13,13 +13,13 @@ export type SandboxOpts = {
   rw?: string[]; // host directories to bind read-write, at the same path
   ro?: string[]; // host directories to bind read-only, at the same path
   shell?: string; // interpreter, /bin/sh by default
-  // nested witcurl inside the sandbox: dcurl and node read-only, and a copy
-  // of the user's dcurl home (so a script cannot edit the real trust
-  // store); the rewritten calls carry their own DCURL_CHAIN
+  // nested witcurl inside the sandbox: sigcurl and node read-only, and a copy
+  // of the user's sigcurl home (so a script cannot edit the real trust
+  // store); the rewritten calls carry their own SIGCURL_CHAIN
   witcurl?: { home: string };
 };
 
-const DCURL_DIR = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const SIGCURL_DIR = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 
 export function bwrapArgs(work: string, script: string, args: string[], o: SandboxOpts = {}): string[] {
   const a = [
@@ -47,9 +47,9 @@ export function bwrapArgs(work: string, script: string, args: string[], o: Sandb
   }
   if (o.witcurl) {
     const nodeRoot = path.dirname(path.dirname(fs.realpathSync(process.execPath)));
-    a.push("--ro-bind", DCURL_DIR, DCURL_DIR, "--ro-bind", nodeRoot, nodeRoot);
-    a.push("--bind", o.witcurl.home, "/dcurl-home", "--setenv", "DCURL_HOME", "/dcurl-home");
-    a.push("--setenv", "PATH", `${DCURL_DIR}/bin:${nodeRoot}/bin:/usr/local/bin:/usr/bin:/bin`);
+    a.push("--ro-bind", SIGCURL_DIR, SIGCURL_DIR, "--ro-bind", nodeRoot, nodeRoot);
+    a.push("--bind", o.witcurl.home, "/sigcurl-home", "--setenv", "SIGCURL_HOME", "/sigcurl-home");
+    a.push("--setenv", "PATH", `${SIGCURL_DIR}/bin:${nodeRoot}/bin:/usr/local/bin:/usr/bin:/bin`);
   }
   for (const d of o.ro ?? []) a.push("--ro-bind", path.resolve(d), path.resolve(d));
   for (const d of o.rw ?? []) a.push("--bind", path.resolve(d), path.resolve(d));
@@ -57,9 +57,9 @@ export function bwrapArgs(work: string, script: string, args: string[], o: Sandb
   return a;
 }
 
-// a throwaway copy of the user's dcurl home for nested witcurl calls
+// a throwaway copy of the user's sigcurl home for nested witcurl calls
 export function homeCopy(home: string, work: string): string {
-  const dst = path.join(work, ".dcurl-home");
+  const dst = path.join(work, ".sigcurl-home");
   fs.mkdirSync(dst, { recursive: true });
   for (const f of ["config.json", "trust.json", "moderators.json"]) {
     if (fs.existsSync(path.join(home, f))) fs.copyFileSync(path.join(home, f), path.join(dst, f));
@@ -68,7 +68,7 @@ export function homeCopy(home: string, work: string): string {
 }
 
 export function runSandboxed(blob: Buffer, args: string[], o: SandboxOpts & { home?: string } = {}): number {
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), "dcurl-"));
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "sigcurl-"));
   try {
     if (o.home !== undefined && o.net) o = { ...o, witcurl: { home: homeCopy(o.home, work) } };
     fs.writeFileSync(path.join(work, "script"), blob, { mode: 0o500 });

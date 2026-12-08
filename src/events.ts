@@ -5,8 +5,8 @@
 
 import { canonical, isHex, keyId, sha256hex, sign, verify, type Json } from "./crypto.ts";
 
-export const EVENT_DOMAIN = "dcurl-event-v1";
-export const STH_DOMAIN = "dcurl-sth-v1";
+export const EVENT_DOMAIN = "sigcurl-event-v1";
+export const STH_DOMAIN = "sigcurl-sth-v1";
 
 export type PublishBody = {
   kind: "publish";

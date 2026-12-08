@@ -56,7 +56,9 @@ Log node:
   dcurl node --dir <dir> --port <p> [--host 127.0.0.1] [--peer <url>=<pubkey>]... [--gossip-ms 10000]
              [--allow-private-targets 1]   (lcurl may witness private addresses: tests only)
              [--pow-bits 20] [--max-blob-mb 16] [--disk-quota-gb 10] [--publisher-quota-mb 512]
-             [--denylist <file of sha256>] [--keep-evidence 1]
+             [--denylist <file of sha256>]
+             [--keep-evidence 1 [--archive-moderator <pubkey>]...]   (an archive of your own:
+             small text scripts, never served, kept past 90 days only for your moderators)
   dcurl takedown <sha256> --node-dir <dir> --node <url> --reason <text>
                                          operator: drop bytes from your mirror, in public
 
@@ -284,6 +286,8 @@ export async function main(argv: string[]): Promise<number> {
         diskQuota: num("disk-quota-gb", 1 << 30),
         publisherQuota: num("publisher-quota-mb", 1 << 20),
         keepEvidence: flag(a, "keep-evidence") === "1" ? true : undefined,
+        // the moderators whose malicious verdicts keep an archived script
+        archiveModerators: a.flags.get("archive-moderator") ? new Set(a.flags.get("archive-moderator")) : undefined,
         // one sha256 per line; # comments allowed
         denylist: flag(a, "denylist") === undefined ? undefined
           : new Set(fs.readFileSync(flag(a, "denylist")!, "utf8").split("\n").map((l) => l.replace(/#.*/, "").trim()).filter((l) => isHex(l, 32))),

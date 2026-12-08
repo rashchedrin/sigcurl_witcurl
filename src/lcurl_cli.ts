@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 
 import { isHex, keyId, type KeyPair } from "./crypto.ts";
 import { Home, syncLog } from "./client.ts";
-import { lcurl, mark, moderators, rate, reputation, setModerators, type LcurlResult } from "./lcurl.ts";
+import { lcurl, mark, moderators, prove, rate, reputation, setModerators, type LcurlResult } from "./lcurl.ts";
 import { lintGate, lintMode } from "./lint.ts";
 import { prepare, rewritePath } from "./rewrite.ts";
 import { runSandboxed } from "./sandbox.ts";
@@ -20,8 +20,12 @@ const HELP = `lcurl: curl | sh, witnessed by the dcurl log network
       --lint off|warn|strict  ShellCheck first (default warn; strict refuses
                          errors and warnings). A linter: bugs, not malice.
 
+      --no-keep          do not keep a copy in $DCURL_HOME/evidence/ (kept by
+                         default: the network stores only hashes)
       --no-rewrite       keep nested curl | sh calls as they are (by default
                          they are rewritten to lcurl, at every level)
+  lcurl prove <file>                   show the signed witnesses of these exact
+                                       bytes: which URL served them, and when
   lcurl rewrite <file-or-dir> [--write]  rewrite curl | sh, wget | bash,
                                        sh -c "$(curl ..)", bash <(curl ..) in
                                        your scripts to lcurl (dry run by default)
@@ -48,7 +52,7 @@ function parse(argv: string[]): Args {
     }
     if (x.startsWith("--")) {
       const k = x.slice(2);
-      const v = ["net", "no-rewrite", "write"].includes(k) ? "1" : argv[++i];
+      const v = ["net", "no-rewrite", "write", "no-keep"].includes(k) ? "1" : argv[++i];
       if (v === undefined) throw new Error(`${x} needs a value`);
       a.flags.set(k, [...(a.flags.get(k) ?? []), v]);
     } else a.pos.push(x);
@@ -77,7 +81,7 @@ function report(r: LcurlResult): void {
 async function witnessed(home: Home, a: Args, url: string | undefined): Promise<LcurlResult> {
   if (!url) throw new Error("lcurl <url>");
   const min = flag(a, "min-reputation");
-  const r = await lcurl(home, url, { page: flag(a, "page"), minReputation: min === undefined ? undefined : Number(min) });
+  const r = await lcurl(home, url, { page: flag(a, "page"), minReputation: min === undefined ? undefined : Number(min), keep: flag(a, "no-keep") !== "1" });
   report(r);
   return r;
 }
@@ -101,6 +105,16 @@ export async function main(argv: string[]): Promise<number> {
       const body = r.verdict.run ? prepare(r.body, flag(a, "no-rewrite") !== "1") : null;
       if (!body || !lintGate(body, lintMode(flag(a, "lint")))) return 1;
       return runSandboxed(body, a.rest, { net: flag(a, "net") === "1", rw: a.flags.get("rw"), ro: a.flags.get("ro"), home: home.dir });
+    }
+    case "prove": {
+      // these bytes: which logs signed that some URL served them, and when
+      const f = a.pos[1];
+      if (!f) throw new Error("lcurl prove <file>");
+      const r = await prove(home, fs.readFileSync(f));
+      for (const n of r.notes) console.error(`  note: ${n}`);
+      for (const p of r.proofs) console.log(`${new Date(p.time).toISOString()}  ${p.url}  witnessed by ${p.node}`);
+      console.log(r.proofs.length ? `sha256 ${r.content}: ${r.proofs.length} signed witness(es)` : `sha256 ${r.content}: no witness in the logs`);
+      return r.proofs.length ? 0 : 1;
     }
     case "rewrite": {
       // curl | sh in your own scripts, rewritten to lcurl

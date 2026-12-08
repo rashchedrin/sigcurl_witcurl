@@ -13,7 +13,7 @@ import { generateKey, keyId, sha256hex } from "../src/crypto.ts";
 import { readCapped } from "../src/client.ts";
 import { seal, shapeError, type KeyBody, type PublishBody, type WitnessBody } from "../src/events.ts";
 import { Limiter } from "../src/limits.ts";
-import { LogNode } from "../src/node.ts";
+import { isShellText, LogNode } from "../src/node.ts";
 import { solve } from "../src/pow.ts";
 import { guardedGet, WitnessDesk, HOST_PER_HOUR } from "../src/witness.ts";
 
@@ -81,23 +81,34 @@ test("uploads nobody publishes are deleted after an hour; published ones stay", 
   assert.ok(fs.existsSync(x.blobPath(sha256hex(kept))));
 });
 
-test("kept lcurl evidence is never served, and expires unless a moderator marked it", () => {
-  const x = node({ keepEvidence: true });
+test("an operator's archive: text scripts only, never served, kept only for the operator's moderators", async () => {
+  const chosen = generateKey();
+  const stranger = generateKey();
+  const x = node({ keepEvidence: true, archiveModerators: new Set([chosen.pub]), allowPrivate: true });
   let t = 5_000;
   x.now = () => t;
-  const plain = Buffer.from("#!/bin/sh\necho a\n");
-  const marked = Buffer.from("#!/bin/sh\necho b\n");
-  for (const d of [plain, marked]) {
+  const a = Buffer.from("#!/bin/sh\necho a\n");
+  const b = Buffer.from("#!/bin/sh\necho b\n");
+  const c = Buffer.from("#!/bin/sh\necho c\n");
+  for (const d of [a, b, c]) {
     x.putBlob(sha256hex(d), d);
-    const w: WitnessBody = { kind: "witness", url: "https://x.example/i.sh", content: sha256hex(d), size: d.length, signer: x.key.pub, time: t };
-    x.submit(seal(w, x.key.priv));
+    x.submit(seal({ kind: "witness", url: "https://x.example/i.sh", content: sha256hex(d), size: d.length, signer: x.key.pub, time: t } as WitnessBody, x.key.priv));
   }
-  const mod = generateKey();
-  x.submit(solve(seal({ kind: "verdict", content: sha256hex(marked), malicious: true, note: "", signer: mod.pub, time: t }, mod.priv), 8));
-  assert.ok(!x.servable(sha256hex(plain)));
+  const verdict = (k: typeof chosen, d: Buffer) =>
+    x.submit(solve(seal({ kind: "verdict", content: sha256hex(d), malicious: true, note: "", signer: k.pub, time: t }, k.priv), 8));
+  verdict(chosen, b);
+  verdict(stranger, c); // an anonymous moderator cannot make this node keep anything
+  assert.ok(!x.servable(sha256hex(a)));
   t += 91 * 24 * 3600_000;
-  assert.deepEqual(x.gc(), [sha256hex(plain)]);
-  assert.ok(fs.existsSync(x.blobPath(sha256hex(marked))));
+  assert.deepEqual(x.gc().sort(), [sha256hex(a), sha256hex(c)].sort());
+  assert.ok(fs.existsSync(x.blobPath(sha256hex(b))));
+});
+
+test("the archive takes only small text shell scripts", () => {
+  assert.ok(isShellText(Buffer.from("#!/bin/bash\nset -e\n"), 1000));
+  assert.ok(!isShellText(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2]), 1000)); // a PNG
+  assert.ok(!isShellText(Buffer.from("#!/bin/sh\n" + "x".repeat(2000)), 1000));
+  assert.ok(!isShellText(Buffer.from("just some words about a picture"), 1000));
 });
 
 test("size caps, the disk quota and the per-publisher quota hold", () => {

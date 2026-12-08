@@ -34,7 +34,7 @@ export type LcurlResult = {
   notes: string[];
 };
 
-export type LcurlOpts = { page?: string; minReputation?: number; now?: number };
+export type LcurlOpts = { page?: string; minReputation?: number; now?: number; keep?: boolean };
 
 async function post<T>(url: string, v: unknown): Promise<T> {
   const r = await fetch(url, { method: "POST", body: JSON.stringify(v), headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(60_000) });
@@ -100,12 +100,13 @@ export async function lcurl(home: Home, url: string, opts: LcurlOpts = {}): Prom
   const idOf = (h: string) => (ids.has(h) ? ids.get(h)! : (ids.set(h, ids.size), ids.size - 1));
   const ws = witnesses.map((x) => idOf(x.content));
   for (const x of witnesses) if (x.content !== own) notes.push(`${x.node} saw sha256 ${x.content}, you got ${own}`);
-  if (witnesses.some((x) => x.content !== own)) {
-    // keep our copy: it is half of the evidence
+  // keep our own copy of every script we were served: the network keeps
+  // only hashes, so the bytes are the user's to keep and to show later
+  if (opts.keep !== false) {
     const dir = path.join(home.dir, "evidence");
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, own), body);
-    notes.push(`your copy is kept in ${path.join(dir, own)}; the nodes' signed witnesses are in their logs`);
+    if (witnesses.some((x) => x.content !== own)) notes.push(`your copy is kept in ${path.join(dir, own)}; the nodes' signed witnesses are in their logs`);
   }
 
   // moderators: marks on these bytes, from anyone; only trusted ones count
@@ -115,3 +116,35 @@ export async function lcurl(home: Home, url: string, opts: LcurlOpts = {}): Prom
   return { url, own, body, witnesses, logged, marks, verdict, notes };
 }
 
+
+// Proving
+// -------
+
+export type Proof = { node: string; url: string; time: number; content: string };
+
+// which logs hold signed witnesses that some url served exactly these
+// bytes: checks the bytes' hash against fully verified log mirrors
+export async function prove(home: Home, data: Buffer): Promise<{ content: string; proofs: Proof[]; notes: string[] }> {
+  const cfg = home.config();
+  const content = sha256hex(data);
+  const notes: string[] = [];
+  const views = await Promise.all(cfg.logs.map((l) => syncLog(home, l, cfg.max_age_s)));
+  const proofs: Proof[] = [];
+  const seen = new Set<string>();
+  for (const v of views) {
+    if (!v.ok) {
+      notes.push(`log ${v.conf.url}: ${v.why}`);
+      continue;
+    }
+    for (const e of v.entries) {
+      const b = e.body as WitnessBody;
+      if (b.kind !== "witness" || b.content !== content || seen.has(e.sig) || !sigOk(e)) continue;
+      // a witness counts when its signer is one of the configured logs
+      const node = cfg.logs.find((l) => l.key === b.signer);
+      if (!node) continue;
+      seen.add(e.sig);
+      proofs.push({ node: node.url, url: b.url, time: b.time, content });
+    }
+  }
+  return { content, proofs, notes };
+}

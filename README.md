@@ -174,7 +174,7 @@ separate from dcurl on purpose, because its guarantees are weaker.
 
 **What this buys you.** A site, CDN or MITM can no longer quietly serve a
 backdoor to just you: one differing witness blocks the run, and your copy is
-kept in `$DCURL_HOME/evidence/`. If it serves the backdoor to *everyone*,
+kept in `$DCURL_HOME/evidence/` (lcurl keeps a copy of every script; `lcurl prove <file>` shows its signed witnesses). If it serves the backdoor to *everyone*,
 even briefly, the network holds signed, timestamped records from many
 independent witnesses of exactly which bytes (by hash): a public record of the
 attack.
@@ -245,7 +245,9 @@ free-for-all. The limits are defaults; `dcurl node` takes flags for them.
 | Abuse | Mitigation |
 |---|---|
 | Using the nodes as free file hosting (illegal content, warez) | A blob is served only after a logged *publish* names it (a publisher identity with proof of work and a quota), and only as a download (`attachment`, `nosniff`, CSP `sandbox`), never as a web page. Uploads nobody publishes are deleted after 1 hour. |
-| A site that offers `curl … \| sh` for illegal content (lcurl) | lcurl nodes store only the hash and the signed witness, never the bytes, and serve nothing; users get the script from the site itself, as with plain curl. An operator may keep evidence with `--keep-evidence 1` (never served, deleted after 90 days unless a moderator marked it). Hashes on the operator's `--denylist` file or taken down are not witnessed at all, so lcurl gets no quorum and refuses to run them. |
+| A site that offers `curl … \| sh` for illegal content (lcurl) | Nodes store only the hash and the signed witness, never the bytes, and serve nothing. Users get the script from the site itself, as with plain curl. Hashes on the operator's `--denylist` file, or taken down, are not witnessed at all, so lcurl gets no quorum and refuses them. |
+| Anonymous moderators making nodes store something | A verdict never makes a node store bytes. An operator may run an archive of their own (`--keep-evidence 1`). It holds only small text shell scripts (256 KB, UTF-8, no binary), is never served, and keeps a script past 90 days only for a malicious verdict by a moderator that operator named (`--archive-moderator`). |
+| Evidence without anyone storing it centrally | lcurl keeps a copy of every script you were served in `$DCURL_HOME/evidence/` (`--no-keep` to skip). `lcurl prove <file>` shows the signed witnesses of those exact bytes from verified logs: which URL served them, when, and to which nodes. Anyone can check them; nobody can fake them. |
 | Hiding data in log entries | Entries are capped at 8 KB, free-text fields at 500 to 1000 characters, and envelopes reject unknown fields. |
 | Illegal content that did get published | `dcurl takedown <sha256>`: the operator deletes the bytes from its mirror and logs a signed takedown entry. The node then refuses to store, serve or re-publish those bytes, including after a restart. The hash and the history stay, so removal is public, not silent. Each operator decides for its own mirror. |
 | Filling a node's disk | 16 MB per blob, 512 MB per publisher, 10 GB per node. |

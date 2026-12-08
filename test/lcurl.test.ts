@@ -12,7 +12,7 @@ import type { AddressInfo } from "node:net";
 
 import { generateKey, keyId, sha256hex } from "../src/crypto.ts";
 import { Home, type Config } from "../src/client.ts";
-import { lcurl, mark, rate, setModerators } from "../src/lcurl.ts";
+import { lcurl, mark, prove, rate, setModerators } from "../src/lcurl.ts";
 import { LogNode } from "../src/node.ts";
 import { endorses, isPrivate } from "../src/witness.ts";
 
@@ -234,4 +234,19 @@ test("denylisted content is not witnessed, so lcurl refuses it", async () => {
   } finally {
     for (const n of nodes) n.opts.denylist.delete(sha256hex(GOOD));
   }
+});
+
+test("the user keeps the bytes; prove shows which logs witnessed them", async () => {
+  const h = home();
+  const r = await lcurl(h, `${site}/s/plain.sh`);
+  const kept = path.join(h.dir, "evidence", sha256hex(GOOD));
+  assert.ok(fs.existsSync(kept));
+  const p = await prove(h, fs.readFileSync(kept));
+  assert.ok(p.proofs.length >= 3, JSON.stringify(p));
+  assert.ok(p.proofs.some((x) => x.url === `${site}/s/plain.sh`));
+  assert.equal((await prove(h, Buffer.from("never served"))).proofs.length, 0);
+  assert.ok(r.verdict.run);
+  const h2 = home();
+  await lcurl(h2, `${site}/s/plain.sh`, { keep: false });
+  assert.ok(!fs.existsSync(path.join(h2.dir, "evidence")));
 });

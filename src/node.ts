@@ -12,8 +12,11 @@
 //    never as a web page; an upload nobody publishes is deleted after an
 //    hour;
 //  - lcurl witnesses keep only the hash and the signed record, never the
-//    bytes (unless the operator opts in to keeping evidence, and even then
-//    the bytes are never served): users get scripts from the site itself;
+//    bytes: users get scripts from the site itself, and keep their own
+//    copies. An operator may opt in to an archive of its own (small text
+//    shell scripts only, never served), kept past its retention only for
+//    verdicts by moderators that operator chose; nobody else's verdict
+//    makes a node store anything;
 //  - a denylist of hashes (takedowns plus an operator's list) is neither
 //    stored, served, published nor witnessed;
 //  - free-to-make entries (new publishers, verdicts, ratings) carry proof
@@ -43,8 +46,10 @@ export type NodeOpts = {
   diskQuota: number; // all blobs together
   publisherQuota: number; // all of one publisher's releases together
   orphanTtlMs: number; // an uploaded blob nobody published
-  evidenceTtlMs: number; // lcurl's copy of a witnessed script, when kept
-  keepEvidence: boolean; // keep (never serve) the bytes lcurl witnesses
+  evidenceTtlMs: number; // how long the operator's archive keeps a script
+  keepEvidence: boolean; // the operator's archive: keep (never serve) witnessed scripts
+  archiveModerators: Set<string>; // whose malicious verdicts keep a script past retention
+  maxEvidence: number; // largest script the archive keeps
   denylist: Set<string>; // sha256 hashes this operator refuses outright
   limitScale: number; // multiplies every per-client budget (tests raise it)
 };
@@ -58,6 +63,8 @@ export const DEFAULTS: NodeOpts = {
   orphanTtlMs: 3600_000,
   evidenceTtlMs: 90 * 24 * 3600_000,
   keepEvidence: false,
+  archiveModerators: new Set(),
+  maxEvidence: 256 * 1024,
   denylist: new Set(),
   limitScale: 1,
 };
@@ -280,7 +287,7 @@ export class LogNode {
       }
     }
     for (const [h, at] of this.evidence) {
-      if (t - at > this.opts.evidenceTtlMs && !this.published.has(h) && !this.judged.has(h) && fs.existsSync(this.blobPath(h))) {
+      if (t - at > this.opts.evidenceTtlMs && !this.published.has(h) && !this.archivedFor(h) && fs.existsSync(this.blobPath(h))) {
         this.unlink(h);
         gone.push(h);
       }
@@ -288,8 +295,17 @@ export class LogNode {
     return gone;
   }
 
-  // lcurl: fetch url (at most once per window), keep the bytes as
-  // evidence, and log a signed witness of what came back
+  // the archive outlives its retention only for a malicious verdict by a
+  // moderator this operator chose; anyone else's verdicts count for nothing
+  private archivedFor(hash: string): boolean {
+    return (this.judged.get(hash) ?? []).some((i) => {
+      const b = this.entries[i].body;
+      return b.kind === "verdict" && b.malicious && this.opts.archiveModerators.has(b.signer);
+    });
+  }
+
+  // lcurl: fetch url (at most once per window) and log a signed witness of
+  // what came back; the bytes go to the operator's archive only if kept
   async witness(url: string, page?: string): Promise<{ witness: Envelope; index: number }> {
     if (typeof url !== "string" || url.length > 2048) throw new Error("bad url");
     if (page !== undefined && (typeof page !== "string" || page.length > 2048)) throw new Error("bad page");
@@ -297,7 +313,7 @@ export class LogNode {
     const content = sha256hex(data);
     // denied bytes are not witnessed, so lcurl cannot gather a quorum for them
     if (this.denied(content)) throw new Error("this content is on this log's denylist; not witnessed");
-    if (this.opts.keepEvidence) this.store(content, data);
+    if (this.opts.keepEvidence && isShellText(data, this.opts.maxEvidence)) this.store(content, data);
     // one witness per (url, content, window): repeated asks get the logged one
     for (const i of [...(this.witnessed.get(url) ?? [])].reverse()) {
       const w = this.entries[i].body as WitnessBody;
@@ -523,6 +539,15 @@ export class LogNode {
     });
     return new Promise((ok) => srv.listen(port, host, () => ok(srv)));
   }
+}
+
+// small, valid UTF-8 text with no NUL that reads as a shell script: the
+// only thing an archive keeps, so it cannot hold images, archives or media
+export function isShellText(data: Buffer, max: number): boolean {
+  if (data.length === 0 || data.length > max || data.includes(0)) return false;
+  const text = data.toString("utf8");
+  if (Buffer.from(text, "utf8").length !== data.length || text.includes("\uFFFD")) return false;
+  return /^#!.*\b(sh|bash|zsh|dash|ksh)\b/.test(text) || /^\s*(#|set |export |if |echo |[a-zA-Z_]+=)/m.test(text);
 }
 
 function send(res: http.ServerResponse, code: number, v: unknown): void {

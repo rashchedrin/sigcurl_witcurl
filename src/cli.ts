@@ -9,6 +9,7 @@ import { Home, readLock, resolve, writeLock, type Resolution } from "./client.ts
 import { LogNode, type Peer } from "./node.ts";
 import * as Pub from "./publisher.ts";
 import { lintGate, lintMode } from "./lint.ts";
+import { currentDepth, prepare } from "./rewrite.ts";
 import * as LcurlCli from "./lcurl_cli.ts";
 import { runSandboxed } from "./sandbox.ts";
 import { seal, type PublishBody, type TakedownBody } from "./events.ts";
@@ -34,6 +35,7 @@ Client:
   dcurl lock <name>[@<v>]                verify, then pin it in ./dcurl.lock
   Common: --lock <file> (default ./dcurl.lock when present)
           --min-reputation <n>  also count moderators your moderators rate >= n
+          --no-rewrite     keep nested curl | sh as is (default: rewritten to lcurl)
           --lint off|warn|strict  ShellCheck before cat/run/verify (default warn;
                    strict refuses errors and warnings). It finds bugs, not malice.
 
@@ -61,7 +63,7 @@ Environment: DCURL_HOME (default ~/.config/dcurl).`;
 
 type Args = { pos: string[]; flags: Map<string, string[]>; rest: string[] };
 
-const BOOL_FLAGS = new Set(["net"]);
+const BOOL_FLAGS = new Set(["net", "no-rewrite"]);
 
 function parse(argv: string[]): Args {
   const a: Args = { pos: [], flags: new Map(), rest: [] };
@@ -120,7 +122,7 @@ function report(r: Resolution): void {
     console.error(`       publisher ${b.publisher}`);
   }
   if (r.event) for (const [k, v] of Object.entries(r.checks)) console.error(`  ${v ? "ok  " : "FAIL"} ${k}`);
-  for (const m of r.marks) console.error(`  mark ${m.malicious ? "MALICIOUS" : "clean"} by ${keyId(m.moderator).slice(0, 16)}${m.trusted ? " (trusted)" : ""}${m.note ? ": " + m.note : ""}`);
+  for (const m of r.marks) console.error(`  mark ${m.malicious ? "MALICIOUS" : "clean"} by ${keyId(m.moderator).slice(0, 16)}${m.trusted ? " (trusted)" : ""}${m.current ? "" : " (superseded)"}${m.note ? ": " + m.note : ""}`);
   for (const n of r.notes) console.error(`  note: ${n}`);
   if (!r.event) console.error(`dcurl: REFUSED: no verifiable release of ${r.name}`);
   else console.error(r.verdict.run ? "dcurl: VERIFIED" : `dcurl: REFUSED: ${r.verdict.reason}`);
@@ -183,8 +185,9 @@ export async function main(argv: string[]): Promise<number> {
     case "cat": {
       // dcurl cat service/file | sh: verified bytes on stdout, nothing if refused
       const r = await verified(home, a);
-      if (!r.verdict.run || !lintGate(r.blob!, lintMode(flag(a, "lint")))) return 1;
-      process.stdout.write(r.blob!);
+      const body = r.verdict.run ? prepare(r.blob!, flag(a, "no-rewrite") !== "1") : null;
+      if (!body || !lintGate(body, lintMode(flag(a, "lint")))) return 1;
+      process.stdout.write(body);
       return 0;
     }
     case "fetch": {
@@ -206,8 +209,9 @@ export async function main(argv: string[]): Promise<number> {
     }
     case "run": {
       const r = await verified(home, a);
-      if (!r.verdict.run || !lintGate(r.blob!, lintMode(flag(a, "lint")))) return 1;
-      return runSandboxed(r.blob!, a.rest, { net: flag(a, "net") === "1", rw: a.flags.get("rw"), ro: a.flags.get("ro") });
+      const body = r.verdict.run ? prepare(r.blob!, flag(a, "no-rewrite") !== "1") : null;
+      if (!body || !lintGate(body, lintMode(flag(a, "lint")))) return 1;
+      return runSandboxed(body, a.rest, { net: flag(a, "net") === "1", rw: a.flags.get("rw"), ro: a.flags.get("ro"), home: home.dir, depth: currentDepth() + 1 });
     }
     case "keygen": {
       const out = a.pos[1];
@@ -255,6 +259,7 @@ export async function main(argv: string[]): Promise<number> {
     case "mod":
     case "mark":
     case "rate":
+    case "rewrite":
       // the same moderator commands as lcurl's, on the same logs
       return LcurlCli.main(argv);
     case "withdraw": {

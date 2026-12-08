@@ -142,8 +142,8 @@ law flag_blocks:
   for logged: Bool
   {Spec.is_lrun(Core.lcurl_decide(own, ws, q, logged, True{})) == False{} : Bool}
 
-# LAW: a trusted moderator's malicious mark is never drowned out by any
-# number of other marks, before or after it
+# LAW: a trusted moderator's current malicious verdict is never drowned out
+# by any number of other moderators' marks, before or after it
 law trusted_flag_blocks:
   for +before: List<&2, Core.Mark>
   for +m: Nat

@@ -6,6 +6,7 @@ import { isHex, keyId, type KeyPair } from "./crypto.ts";
 import { Home, syncLog } from "./client.ts";
 import { lcurl, mark, moderators, rate, reputation, setModerators, type LcurlResult } from "./lcurl.ts";
 import { lintGate, lintMode } from "./lint.ts";
+import { currentDepth, prepare, rewritePath } from "./rewrite.ts";
 import { runSandboxed } from "./sandbox.ts";
 
 const HELP = `lcurl: curl | sh, witnessed by the dcurl log network
@@ -18,6 +19,12 @@ const HELP = `lcurl: curl | sh, witnessed by the dcurl log network
       --min-reputation <n>  also trust moderators your moderators rate >= n
       --lint off|warn|strict  ShellCheck first (default warn; strict refuses
                          errors and warnings). A linter: bugs, not malice.
+
+      --no-rewrite       keep nested curl | sh calls as they are (by default
+                         they are rewritten to lcurl, at every level)
+  lcurl rewrite <file-or-dir> [--write]  rewrite curl | sh, wget | bash,
+                                       sh -c "$(curl ..)", bash <(curl ..) in
+                                       your scripts to lcurl (dry run by default)
 
   lcurl mod trust <pubkey> [label]     count this moderator's marks
   lcurl mod untrust <pubkey>
@@ -41,7 +48,7 @@ function parse(argv: string[]): Args {
     }
     if (x.startsWith("--")) {
       const k = x.slice(2);
-      const v = k === "net" ? "1" : argv[++i];
+      const v = ["net", "no-rewrite", "write"].includes(k) ? "1" : argv[++i];
       if (v === undefined) throw new Error(`${x} needs a value`);
       a.flags.set(k, [...(a.flags.get(k) ?? []), v]);
     } else a.pos.push(x);
@@ -62,7 +69,7 @@ function report(r: LcurlResult): void {
   console.error(`lcurl: ${r.url}  sha256 ${r.own}`);
   for (const w of r.witnesses) console.error(`  ${w.content === r.own ? "same" : "DIFF"} ${w.node}`);
   console.error(`  ${r.logged} witness(es) provably logged`);
-  for (const m of r.marks) console.error(`  mark ${m.malicious ? "MALICIOUS" : "clean"} by ${keyId(m.moderator).slice(0, 16)}${m.trusted ? " (trusted)" : ""}${m.note ? ": " + m.note : ""}`);
+  for (const m of r.marks) console.error(`  mark ${m.malicious ? "MALICIOUS" : "clean"} by ${keyId(m.moderator).slice(0, 16)}${m.trusted ? " (trusted)" : ""}${m.current ? "" : " (superseded)"}${m.note ? ": " + m.note : ""}`);
   for (const n of r.notes) console.error(`  note: ${n}`);
   console.error(r.verdict.run ? "lcurl: WITNESSED (same bytes for everyone; authorship unknown)" : `lcurl: REFUSED: ${r.verdict.reason}`);
 }
@@ -91,8 +98,15 @@ export async function main(argv: string[]): Promise<number> {
     }
     case "run": {
       const r = await witnessed(home, a, a.pos[1]);
-      if (!r.verdict.run || !lintGate(r.body, lintMode(flag(a, "lint")))) return 1;
-      return runSandboxed(r.body, a.rest, { net: flag(a, "net") === "1", rw: a.flags.get("rw"), ro: a.flags.get("ro") });
+      const body = r.verdict.run ? prepare(r.body, flag(a, "no-rewrite") !== "1") : null;
+      if (!body || !lintGate(body, lintMode(flag(a, "lint")))) return 1;
+      return runSandboxed(body, a.rest, { net: flag(a, "net") === "1", rw: a.flags.get("rw"), ro: a.flags.get("ro"), home: home.dir, depth: currentDepth() + 1 });
+    }
+    case "rewrite": {
+      // curl | sh in your own scripts, rewritten to lcurl
+      if (!a.pos[1]) throw new Error("lcurl rewrite <file-or-dir> [--write]");
+      rewritePath(a.pos[1], flag(a, "write") === "1");
+      return 0;
     }
     case "mod": {
       const m = moderators(home);
@@ -129,8 +143,9 @@ export async function main(argv: string[]): Promise<number> {
       // lcurl <url> | sh
       if (!/^https?:\/\//.test(cmd)) throw new Error(`unknown command ${cmd}; lcurl help`);
       const r = await witnessed(home, a, cmd);
-      if (!r.verdict.run || !lintGate(r.body, lintMode(flag(a, "lint")))) return 1;
-      process.stdout.write(r.body);
+      const body = r.verdict.run ? prepare(r.body, flag(a, "no-rewrite") !== "1") : null;
+      if (!body || !lintGate(body, lintMode(flag(a, "lint")))) return 1;
+      process.stdout.write(body);
       return 0;
     }
   }

@@ -255,3 +255,18 @@ test("dcurl counts moderators too: a trusted malicious mark blocks a signed rele
   assert.equal((await resolve(h2, "modded")).verdict.run, true);
   assert.equal((await resolve(h2, "modded", { minReputation: 1 })).verdict.run, false);
 });
+
+test("a moderator can change their verdict: the latest one counts, the history stays", async () => {
+  await Pub.publish(cfg, publisher, signer, "remod", 1, SCRIPT_V2);
+  const h = home();
+  const mod = generateKey();
+  setModerators(h, { [mod.pub]: "lab" });
+  await mark(h, mod, sha256hex(SCRIPT_V2), true, "looked bad");
+  assert.equal((await resolve(h, "remod")).verdict.run, false);
+  await new Promise((ok) => setTimeout(ok, 5));
+  await mark(h, mod, sha256hex(SCRIPT_V2), false, "false alarm, retracted");
+  const r = await resolve(h, "remod");
+  assert.equal(r.verdict.run, true, r.notes.join("\n"));
+  assert.equal(r.marks.length, 2);
+  assert.deepEqual(r.marks.map((m) => m.current).sort(), [false, true]);
+});

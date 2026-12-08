@@ -1,8 +1,9 @@
 // Moderators, shared by dcurl and lcurl. Anyone may be a moderator: a key
 // that logs verdicts on content hashes. A user counts the marks of the
 // moderators they trust, and optionally of those their moderators rate
-// well. The Bend core's `flagged` makes the call, and by law a trusted
-// malicious mark is never outweighed.
+// well. Only each moderator's latest verdict counts. The Bend core's
+// `flagged` makes the call on those, and by law a trusted malicious
+// verdict is never outweighed by other moderators' marks.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -14,7 +15,10 @@ import { seal, sigOk, type Envelope, type RatingBody, type VerdictBody } from ".
 import { solve } from "./pow.ts";
 import { powBits } from "./publisher.ts";
 
-export type Mark = { moderator: string; malicious: boolean; note: string; trusted: boolean };
+// current: this is the moderator's latest verdict on the content. A
+// moderator changes their mind by logging a new verdict; the old ones stay
+// in the log as history, and only the latest counts.
+export type Mark = { moderator: string; malicious: boolean; note: string; trusted: boolean; time: number; current: boolean };
 
 export function moderators(home: Home): Record<string, string> {
   const f = path.join(home.dir, "moderators.json");
@@ -88,11 +92,19 @@ export function moderation(home: Home, good: View[], content: string, minReputat
       const b = e.body as VerdictBody;
       if (b.kind !== "verdict" || b.content !== content || seen.has(e.sig) || !sigOk(e)) continue;
       seen.add(e.sig);
-      marks.push({ moderator: b.signer, malicious: b.malicious, note: b.note, trusted: trusted.has(b.signer) });
+      marks.push({ moderator: b.signer, malicious: b.malicious, note: b.note, trusted: trusted.has(b.signer), time: b.time, current: false });
     }
   }
+  // each moderator's latest verdict, by its signed time; on a tie the
+  // malicious one wins, so a moderator cannot hide a flag behind a twin
+  const latest = new Map<string, Mark>();
+  for (const m of marks) {
+    const cur = latest.get(m.moderator);
+    if (!cur || m.time > cur.time || (m.time === cur.time && m.malicious && !cur.malicious)) latest.set(m.moderator, m);
+  }
+  for (const m of latest.values()) m.current = true;
   const ids = new Map<string, number>();
   const id = (k: string) => (ids.has(k) ? ids.get(k)! : (ids.set(k, ids.size), ids.size - 1));
-  const flagged = Core.flagged(marks.map((m) => ({ moderator: id(m.moderator), malicious: m.malicious })), [...trusted].map(id));
+  const flagged = Core.flagged([...latest.values()].map((m) => ({ moderator: id(m.moderator), malicious: m.malicious })), [...trusted].map(id));
   return { marks, flagged };
 }

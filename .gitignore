@@ -1,2 +1,7 @@
 node_modules/
 *.tmp
+
+# key files never belong in the repo
+*.key.json
+/root.json
+/sign.json

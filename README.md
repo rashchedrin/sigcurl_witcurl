@@ -70,14 +70,14 @@ one machine. Nothing has been deployed for real users.
 - sigcurl: signed releases, key rotation and revocation, withdrawing a release, lockfiles, moderators with reputation.
 - witcurl: witness servers, a check that everyone got the same bytes, settling time against quick swaps, local evidence with `witcurl prove`.
 - Both: sandbox, ShellCheck, rewriting nested `curl | sh` at every level, abuse limits on the servers.
-- 15 proven laws (Bend2, rechecked by the Lean-proven kernel) and 63 tests.
+- 15 proven laws (Bend2, rechecked by the Lean-proven kernel) and 64 tests. CI on GitHub runs both on every push: the tests, and the laws on a clean machine, with `core.mjs` rebuilt from `core.bend` and compared.
 - Packaging written for `.deb`, PPA, Snap, Homebrew, AUR and Nix, plus CI and signed releases. See [docs/PACKAGING.md](docs/PACKAGING.md).
 
 **Still to do**
 - **Choose a license.** Nothing can be distributed without one.
 - **Run real record and witness servers**, at least two, at different providers. The deployment is ready: Google Cloud's free e2-micro plus Fly.io comes to about $2.35 a month ([docs/DEPLOY.md](docs/DEPLOY.md)). Then ship them as the default list.
 - **First release** (`v0.1.0` tag), then publish to the package managers. Those steps need accounts: Launchpad, Snap Store, a Homebrew tap, AUR, nixpkgs.
-- **Run the CI on GitHub** and test the packages on Node 20 and 22. So far everything was tested on Node 26 only.
+- **Test the packages on Node 20 and 22.** CI uses Node 24; development uses Node 26.
 - **An outside security review** of the TypeScript shell. The laws cover the decision core, not the code that feeds it.
 - **Small gaps:** a download saved to a file and run later (`curl -o x && sh x`) is not rewritten; a Windows or macOS sandbox.
 
@@ -85,7 +85,7 @@ one machine. Nothing has been deployed for real users.
 
 ```bash
 ./run.sh doctor          # checks Node 24+, bubblewrap, ShellCheck
-./run.sh test            # 63 tests
+./run.sh test            # 64 tests
 ./run.sh laws            # the 15 proofs, rechecked by the Lean-proven kernel
 ./run.sh help            # sigcurl
 ./run.sh witcurl help    # witcurl

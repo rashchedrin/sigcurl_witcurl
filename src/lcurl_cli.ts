@@ -5,6 +5,7 @@ import * as fs from "node:fs";
 import { isHex, keyId, type KeyPair } from "./crypto.ts";
 import { Home, syncLog } from "./client.ts";
 import { lcurl, mark, moderators, rate, reputation, setModerators, type LcurlResult } from "./lcurl.ts";
+import { lintGate, lintMode } from "./lint.ts";
 import { runSandboxed } from "./sandbox.ts";
 
 const HELP = `lcurl: curl | sh, witnessed by the dcurl log network
@@ -15,6 +16,8 @@ const HELP = `lcurl: curl | sh, witnessed by the dcurl log network
   lcurl check <url>                    the report only
       --page <url>       the page that tells you to curl | sh it (same host)
       --min-reputation <n>  also trust moderators your moderators rate >= n
+      --lint off|warn|strict  ShellCheck first (default warn; strict refuses
+                         errors and warnings). A linter: bugs, not malice.
 
   lcurl mod trust <pubkey> [label]     count this moderator's marks
   lcurl mod untrust <pubkey>
@@ -81,11 +84,14 @@ export async function main(argv: string[]): Promise<number> {
     case "help":
       console.log(HELP);
       return 0;
-    case "check":
-      return (await witnessed(home, a, a.pos[1])).verdict.run ? 0 : 1;
-    case "run": {
+    case "check": {
       const r = await witnessed(home, a, a.pos[1]);
       if (!r.verdict.run) return 1;
+      return lintGate(r.body, lintMode(flag(a, "lint"))) ? 0 : 1;
+    }
+    case "run": {
+      const r = await witnessed(home, a, a.pos[1]);
+      if (!r.verdict.run || !lintGate(r.body, lintMode(flag(a, "lint")))) return 1;
       return runSandboxed(r.body, a.rest, { net: flag(a, "net") === "1", rw: a.flags.get("rw"), ro: a.flags.get("ro") });
     }
     case "mod": {
@@ -123,7 +129,7 @@ export async function main(argv: string[]): Promise<number> {
       // lcurl <url> | sh
       if (!/^https?:\/\//.test(cmd)) throw new Error(`unknown command ${cmd}; lcurl help`);
       const r = await witnessed(home, a, cmd);
-      if (!r.verdict.run) return 1;
+      if (!r.verdict.run || !lintGate(r.body, lintMode(flag(a, "lint")))) return 1;
       process.stdout.write(r.body);
       return 0;
     }

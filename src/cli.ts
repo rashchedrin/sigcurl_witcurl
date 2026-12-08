@@ -8,6 +8,7 @@ import { generateKey, isHex, keyId, type KeyPair } from "./crypto.ts";
 import { Home, readLock, resolve, writeLock, type Resolution } from "./client.ts";
 import { LogNode, type Peer } from "./node.ts";
 import * as Pub from "./publisher.ts";
+import { lintGate, lintMode } from "./lint.ts";
 import { runSandboxed } from "./sandbox.ts";
 import type { PublishBody } from "./events.ts";
 
@@ -31,6 +32,8 @@ Client:
       --ro <dir>       bind <dir> read-only (repeatable)
   dcurl lock <name>[@<v>]                verify, then pin it in ./dcurl.lock
   Common: --lock <file> (default ./dcurl.lock when present)
+          --lint off|warn|strict  ShellCheck before cat/run/verify (default warn;
+                   strict refuses errors and warnings). It finds bugs, not malice.
 
 Publisher:
   dcurl keygen <out.json>                a new Ed25519 key pair
@@ -158,12 +161,15 @@ export async function main(argv: string[]): Promise<number> {
       home.setTrust(t);
       return 0;
     }
-    case "verify":
-      return (await verified(home, a)).verdict.run ? 0 : 1;
+    case "verify": {
+      const r = await verified(home, a);
+      if (!r.verdict.run) return 1;
+      return lintGate(r.blob!, lintMode(flag(a, "lint"))) ? 0 : 1;
+    }
     case "cat": {
       // dcurl cat service/file | sh: verified bytes on stdout, nothing if refused
       const r = await verified(home, a);
-      if (!r.verdict.run) return 1;
+      if (!r.verdict.run || !lintGate(r.blob!, lintMode(flag(a, "lint")))) return 1;
       process.stdout.write(r.blob!);
       return 0;
     }
@@ -186,7 +192,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     case "run": {
       const r = await verified(home, a);
-      if (!r.verdict.run) return 1;
+      if (!r.verdict.run || !lintGate(r.blob!, lintMode(flag(a, "lint")))) return 1;
       return runSandboxed(r.blob!, a.rest, { net: flag(a, "net") === "1", rw: a.flags.get("rw"), ro: a.flags.get("ro") });
     }
     case "keygen": {

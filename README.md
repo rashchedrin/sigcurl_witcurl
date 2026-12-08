@@ -195,6 +195,24 @@ moderator's whole track record is public.
 - A site that offers curl | sh does get one fetch per node per minute while
   people use lcurl on it. That's the price of the advice.
 
+## ShellCheck (a linter, not a malware scanner)
+
+Before `cat`, `run` or `verify` hands over the bytes, dcurl and lcurl run
+ShellCheck on them, inside the same bubblewrap sandbox as the scripts.
+ShellCheck parses untrusted input too.
+
+- `--lint warn` (the default) prints the findings and goes on.
+- `--lint strict` refuses a script that has any ShellCheck error or warning.
+  It also refuses when ShellCheck isn't installed, so it fails closed.
+- `--lint off` skips it.
+
+ShellCheck finds **bugs**: unquoted variables, `rm -rf $DIR/` with an empty
+`DIR`, broken conditions. It does not find **malice**: a deliberately evil
+script passes it clean. That's why it sits outside the proven core. It can
+only add a refusal after the core says Run, never turn a refusal into a run,
+so none of the laws change. It is tested, not proven.
+Install it from Ubuntu's signed archive with `sudo apt install shellcheck`.
+
 ## Threat model
 
 **dcurl defends against:**
@@ -247,5 +265,5 @@ src/node.ts       log node + gossip               src/client.ts    verifying cli
 src/publisher.ts  publisher side                  src/sandbox.ts   bubblewrap
 src/cli.ts        the dcurl CLI                   INSTALL.md       how Bend2 was installed
 src/lcurl.ts      lcurl client, moderators        src/witness.ts   guarded fetching for witnesses
-src/lcurl_cli.ts  the lcurl CLI                   bin/dcurl, bin/lcurl  wrappers to put on PATH
+src/lint.ts       ShellCheck gate                 src/lcurl_cli.ts  the lcurl CLI                   bin/dcurl, bin/lcurl  wrappers to put on PATH
 ```

@@ -20,7 +20,7 @@ dist/bin/sigcurl:
 	node tools/build.mjs dist
 
 check:
-	node --test test/
+	node --test test/*.test.ts
 
 install: dist/bin/sigcurl
 	install -d $(SHARE) $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/doc/sigcurl

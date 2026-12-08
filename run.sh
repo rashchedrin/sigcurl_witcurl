@@ -39,7 +39,8 @@ case "${1:-}" in
     cd "$DIR"
     need bwrap "bubblewrap is sigcurl's sandbox"
     shift
-    exec node --test "${@:-test/}"
+    if [ $# -eq 0 ]; then set -- test/*.test.ts; fi
+    exec node --test "$@"
     ;;
   laws)
     cd "$DIR"

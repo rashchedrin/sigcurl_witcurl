@@ -75,7 +75,7 @@ one machine. Nothing has been deployed for real users.
 
 **Still to do**
 - **Choose a license.** Nothing can be distributed without one.
-- **Run real record and witness servers**, at least two, operated by different people, and ship them as the default list. Today you start your own (`sigcurl node`).
+- **Run real record and witness servers**, at least two, at different providers. The deployment is ready: Google Cloud's free e2-micro plus Fly.io comes to about $2.35 a month ([docs/DEPLOY.md](docs/DEPLOY.md)). Then ship them as the default list.
 - **First release** (`v0.1.0` tag), then publish to the package managers. Those steps need accounts: Launchpad, Snap Store, a Homebrew tap, AUR, nixpkgs.
 - **Run the CI on GitHub** and test the packages on Node 20 and 22. So far everything was tested on Node 26 only.
 - **An outside security review** of the TypeScript shell. The laws cover the decision core, not the code that feeds it.
@@ -93,4 +93,4 @@ one machine. Nothing has been deployed for real users.
 
 Put `bin/` on your `PATH` to get the `sigcurl` and `witcurl` commands.
 
-**More:** [design, guarantees and threat model](docs/DESIGN.md) · [packaging and distribution](docs/PACKAGING.md) · [how Bend2 was installed without `curl | sh`](INSTALL.md)
+**More:** [design, guarantees and threat model](docs/DESIGN.md) · [packaging and distribution](docs/PACKAGING.md) · [deploying nodes](docs/DEPLOY.md) · [how Bend2 was installed without `curl | sh`](INSTALL.md)

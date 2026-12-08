@@ -66,7 +66,7 @@ an artifact nobody can check.
 3. Tag `v0.1.0`. The release workflow publishes the tarball, the `.deb`,
    `SHA256SUMS` and the attestation.
 4. Fill the release's sha256 into the Homebrew formula and the PKGBUILD.
-5. Run at least two record/witness servers by different operators. Without
+5. Run at least two record/witness servers by different operators (see [DEPLOY.md](DEPLOY.md)). Without
    them, users have nothing to point sigcurl and witcurl at. The package
    should ship a default `config.json` listing them.
 6. Then the account steps in the table, in order: PPA, Snap, Homebrew tap,

@@ -1,0 +1,28 @@
+# Fly.io: one small machine with a 1 GB volume, TLS at Fly's edge.
+#   fly launch --no-deploy --copy-config --name <your-app>   (from the repo root, with -c deploy/fly.toml)
+#   fly volumes create sigcurl_data --size 1 --region <region>
+#   fly secrets set NODE_PEERS="https://other.example=<pubkey>"
+#   fly deploy -c deploy/fly.toml
+app = "sigcurl-node-CHANGE-ME"
+primary_region = "ams"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  TRUST_PROXY = "fly"
+
+[mounts]
+  source = "sigcurl_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # a log must stay up: heads are re-signed every 30s and peers gossip
+  auto_stop_machines = "off"
+  min_machines_running = 1
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

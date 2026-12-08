@@ -1,0 +1,34 @@
+# For hosts that installed the sigcurl .deb instead of Docker:
+#   sudo cp deploy/sigcurl-node.service /etc/systemd/system/
+#   sudo systemctl edit sigcurl-node   # add Environment=NODE_PEERS=... if needed
+#   sudo systemctl enable --now sigcurl-node
+# Put Caddy (apt install caddy) in front, with deploy/Caddyfile.
+[Unit]
+Description=sigcurl/witcurl record and witness node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/bin/sh -c 'exec /usr/bin/sigcurl node --dir /var/lib/sigcurl-node --port 8080 --host 127.0.0.1 --trust-proxy loopback $(for p in $NODE_PEERS; do printf " --peer %%s" "$p"; done)'
+Environment=NODE_PEERS=
+DynamicUser=yes
+StateDirectory=sigcurl-node
+Restart=on-failure
+# the node only needs its state directory and the network
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=no
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

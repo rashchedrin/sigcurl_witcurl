@@ -58,7 +58,7 @@ Log node:
   sigcurl node --dir <dir> --port <p> [--host 127.0.0.1] [--peer <url>=<pubkey>]... [--gossip-ms 10000]
              [--allow-private-targets 1]   (witcurl may witness private addresses: tests only)
              [--pow-bits 20] [--max-blob-mb 16] [--disk-quota-gb 10] [--publisher-quota-mb 512]
-             [--denylist <file of sha256>]
+             [--denylist <file of sha256>] [--trust-proxy loopback|fly]   (behind Caddy on this machine, or Fly.io)
              [--keep-evidence 1 [--archive-moderator <pubkey>]...]   (an archive of your own:
              small text scripts, never served, kept past 90 days only for your moderators)
   sigcurl takedown <sha256> --node-dir <dir> --node <url> --reason <text>
@@ -288,6 +288,12 @@ export async function main(argv: string[]): Promise<number> {
         diskQuota: num("disk-quota-gb", 1 << 30),
         publisherQuota: num("publisher-quota-mb", 1 << 20),
         keepEvidence: flag(a, "keep-evidence") === "1" ? true : undefined,
+        trustProxy: (() => {
+          const t = flag(a, "trust-proxy");
+          if (t === undefined) return undefined;
+          if (t !== "loopback" && t !== "fly") throw new Error("--trust-proxy loopback|fly");
+          return t;
+        })(),
         // the moderators whose malicious verdicts keep an archived script
         archiveModerators: a.flags.get("archive-moderator") ? new Set(a.flags.get("archive-moderator")) : undefined,
         // one sha256 per line; # comments allowed

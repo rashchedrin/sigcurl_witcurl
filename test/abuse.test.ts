@@ -13,7 +13,7 @@ import { generateKey, keyId, sha256hex } from "../src/crypto.ts";
 import { readCapped } from "../src/client.ts";
 import { seal, shapeError, type KeyBody, type PublishBody, type WitnessBody } from "../src/events.ts";
 import { Limiter } from "../src/limits.ts";
-import { isShellText, LogNode } from "../src/node.ts";
+import { clientAddress, isShellText, LogNode } from "../src/node.ts";
 import { solve } from "../src/pow.ts";
 import { guardedGet, WitnessDesk, HOST_PER_HOUR } from "../src/witness.ts";
 
@@ -220,4 +220,15 @@ test("hostile responses cannot make the client buffer without bound", async () =
   await new Promise<void>((ok) => s.listen(0, "127.0.0.1", () => ok()));
   const r = await fetch(`http://127.0.0.1:${(s.address() as AddressInfo).port}/`);
   await assert.rejects(readCapped(r, 1 << 20), /too large/);
+});
+
+test("behind a trusted proxy, limits are kept per real client", () => {
+  const req = (remote: string, headers: Record<string, string>) => ({ socket: { remoteAddress: remote }, headers }) as unknown as http.IncomingMessage;
+  assert.equal(clientAddress(req("127.0.0.1", { "x-forwarded-for": "6.6.6.6, 1.2.3.4" }), "loopback"), "1.2.3.4");
+  assert.equal(clientAddress(req("127.0.0.1", { "x-forwarded-for": "1.2.3.4" }), false), "127.0.0.1");
+  // a client on the internet cannot pick its own address
+  assert.equal(clientAddress(req("9.9.9.9", { "x-forwarded-for": "1.2.3.4" }), "loopback"), "9.9.9.9");
+  // behind Caddy, a forged Fly header counts for nothing
+  assert.equal(clientAddress(req("127.0.0.1", { "fly-client-ip": "5.5.5.5", "x-forwarded-for": "1.2.3.4" }), "loopback"), "1.2.3.4");
+  assert.equal(clientAddress(req("172.16.0.2", { "fly-client-ip": "5.5.5.5" }), "fly"), "5.5.5.5");
 });

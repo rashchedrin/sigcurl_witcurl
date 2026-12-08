@@ -54,6 +54,10 @@ export type NodeOpts = {
   maxEvidence: number; // largest script the archive keeps
   denylist: Set<string>; // sha256 hashes this operator refuses outright
   limitScale: number; // multiplies every per-client budget (tests raise it)
+  // behind a TLS proxy on this machine (Caddy) or a platform edge (Fly.io):
+  // take the client's address from the proxy's header, but only when the
+  // request really comes from loopback or carries the platform's header
+  trustProxy: false | "loopback" | "fly";
 };
 
 export const DEFAULTS: NodeOpts = {
@@ -69,6 +73,7 @@ export const DEFAULTS: NodeOpts = {
   maxEvidence: 256 * 1024,
   denylist: new Set(),
   limitScale: 1,
+  trustProxy: false,
 };
 
 // per client address, per minute
@@ -461,7 +466,7 @@ export class LogNode {
   }
 
   private limit(req: http.IncomingMessage, cls: string, l: Limit, cost = 1): void {
-    const who = req.socket.remoteAddress ?? "?";
+    const who = clientAddress(req, this.opts.trustProxy);
     const scaled = { budget: l.budget * this.opts.limitScale, windowMs: l.windowMs };
     for (let i = 0; i < cost; i++) {
       if (!this.limiter.take(`${cls}:${who}`, scaled)) throw Object.assign(new Error(`rate limit (${cls}); slow down`), { status: 429 });
@@ -573,6 +578,25 @@ export function isShellText(data: Buffer, max: number): boolean {
   const text = data.toString("utf8");
   if (Buffer.from(text, "utf8").length !== data.length || text.includes("\uFFFD")) return false;
   return /^#!.*\b(sh|bash|zsh|dash|ksh)\b/.test(text) || /^\s*(#|set |export |if |echo |[a-zA-Z_]+=)/m.test(text);
+}
+
+// the address rate limits are kept for. "loopback": a proxy on this
+// machine (Caddy) appends the client's address to X-Forwarded-For; "fly":
+// Fly.io's edge sets Fly-Client-IP and nothing reaches the app around it.
+// Each trusts only its own header, so a client cannot pick its address.
+export function clientAddress(req: http.IncomingMessage, trustProxy: false | "loopback" | "fly"): string {
+  const direct = req.socket.remoteAddress ?? "?";
+  if (trustProxy === "fly") {
+    const fly = req.headers["fly-client-ip"];
+    return typeof fly === "string" && fly ? fly : direct;
+  }
+  if (trustProxy === "loopback") {
+    const loopback = direct === "127.0.0.1" || direct === "::1" || direct === "::ffff:127.0.0.1";
+    const xff = req.headers["x-forwarded-for"];
+    // the proxy appends the address it saw: the last entry is the trusted one
+    if (loopback && typeof xff === "string" && xff) return xff.split(",").at(-1)!.trim();
+  }
+  return direct;
 }
 
 function send(res: http.ServerResponse, code: number, v: unknown): void {

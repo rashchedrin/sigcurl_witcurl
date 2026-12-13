@@ -75,7 +75,7 @@ one machine. Nothing has been deployed for real users.
 
 **Still to do**
 - **Choose a license.** Nothing can be distributed without one.
-- **Run real record and witness servers**, at least two, at different providers. The deployment is ready: Google Cloud's free e2-micro plus Fly.io comes to about $2.35 a month ([docs/DEPLOY.md](docs/DEPLOY.md)). Then ship them as the default list.
+- **Run real record and witness servers**, at least two, at different providers. The deployment is ready, on Google Cloud's and Oracle's Always Free tiers for $0 a month, with Fly.io as a paid fallback ([docs/DEPLOY.md](docs/DEPLOY.md)). Then ship them as the default list.
 - **First release** (`v0.1.0` tag), then publish to the package managers. Those steps need accounts: Launchpad, Snap Store, a Homebrew tap, AUR, nixpkgs.
 - **Test the packages on Node 20 and 22.** CI uses Node 24; development uses Node 26.
 - **An outside security review** of the TypeScript shell. The laws cover the decision core, not the code that feeds it.

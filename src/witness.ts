@@ -6,8 +6,11 @@
 //    URL next to `| sh` or `| bash`. witcurl is not a free fetch-anything proxy.
 //  - Each URL is fetched at most once per window per node, however many
 //    clients ask; each host at most HOST_PER_HOUR times an hour.
-//  - Redirects stay on the same host, so an endorsed page on one site
-//    cannot point the network at another.
+//  - A script may redirect to another host (installers often point at
+//    GitHub Releases or a CDN), but each host it lands on is charged from
+//    its own hourly budget, so an endorsed page cannot aim the network at
+//    a victim for more than that budget. Endorsement pages themselves must
+//    stay on their host.
 //  - The whole node fetches at most GLOBAL_PER_HOUR scripts an hour and
 //    MAX_INFLIGHT at a time; a host that does not endorse a URL is not
 //    asked again for ten minutes.
@@ -30,7 +33,9 @@ export const PAGE_TTL_MS = 5 * 60_000;
 export const GLOBAL_PER_HOUR = 600;
 export const MAX_INFLIGHT = 8;
 
-export type FetchOpts = { allowPrivate?: boolean; userAgent?: string; max?: number; sameHost?: boolean };
+// onHop: called with each redirect target's host before it is fetched, so a
+// redirect is charged to the host it lands on
+export type FetchOpts = { allowPrivate?: boolean; userAgent?: string; max?: number; sameHost?: boolean; onHop?: (host: string) => void };
 
 export function isPrivate(ip: string): boolean {
   if (net.isIPv4(ip)) {
@@ -68,6 +73,7 @@ export async function guardedGet(url: string, o: FetchOpts = {}): Promise<{ url:
     if (r.status >= 300 && r.status < 400 && r.location) {
       const next = new URL(r.location, u);
       if (o.sameHost && next.host !== u.host) throw new Error(`redirect to another host (${next.host}) refused`);
+      if (next.host !== u.host) o.onHop?.(next.host);
       u = next;
       continue;
     }
@@ -172,7 +178,9 @@ export class WitnessDesk {
         await this.checkEndorsed(url, page);
         this.hit(new URL(url).host);
         this.fetches++;
-        const { body } = await guardedGet(url, { allowPrivate: this.allowPrivate, sameHost: true });
+        // installers often redirect to a release host (GitHub, a CDN): allowed,
+        // but every host on the way pays from its own hourly budget
+        const { body } = await guardedGet(url, { allowPrivate: this.allowPrivate, onHop: (h) => this.hit(h) });
         return { body, at: this.now() };
       } finally {
         this.inflight--;

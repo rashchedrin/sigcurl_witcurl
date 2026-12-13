@@ -189,18 +189,31 @@ test("the limiter admits exactly its budget per window", () => {
   assert.equal(l.take("k", lim), true);
 });
 
-test("a node will not chase redirects to another host, nor exceed a host's hourly budget", async () => {
+test("redirects to another host are charged to that host's budget; endorsement pages must stay put", async () => {
+  let victimHits = 0;
+  const victim = http.createServer((_, res) => {
+    victimHits++;
+    res.end("#!/bin/sh\necho from the release host\n");
+  });
+  servers.push(victim);
+  await new Promise<void>((ok) => victim.listen(0, "localhost", () => ok()));
+  const victimBase = `http://localhost:${(victim.address() as AddressInfo).port}`;
   const site = http.createServer((req, res) => {
     const u = new URL(req.url ?? "/", "http://x");
     if (u.pathname === "/") return void res.end(Array.from({ length: 40 }, (_, i) => `curl -fsSL ${base}/s${i}.sh | sh`).join("\n") + `\ncurl ${base}/away.sh | sh\n`);
-    if (u.pathname === "/away.sh") return void res.writeHead(302, { location: "http://localhost:1/victim" }).end();
+    if (u.pathname === "/away.sh") return void res.writeHead(302, { location: `${victimBase}/install.sh` }).end();
     res.end("#!/bin/sh\necho hi\n");
   });
   servers.push(site);
   await new Promise<void>((ok) => site.listen(0, "127.0.0.1", () => ok()));
   const base = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
+  // a page used for endorsement may not redirect away
   await assert.rejects(guardedGet(`${base}/away.sh`, { allowPrivate: true, sameHost: true }), /another host/);
   const desk = new WitnessDesk(true);
+  // a script redirecting to a release host is fetched, and that host is charged
+  const got = await desk.fetch(`${base}/away.sh`);
+  assert.match(got.body.toString(), /release host/);
+  assert.equal(victimHits, 1);
   let failed = 0;
   for (let i = 0; i < 40; i++) {
     try {
@@ -210,8 +223,8 @@ test("a node will not chase redirects to another host, nor exceed a host's hourl
       failed++;
     }
   }
-  // one hit for the front page, then one per script, within HOST_PER_HOUR
-  assert.equal(40 - failed, HOST_PER_HOUR - 1);
+  // the site's own budget: the front page, away.sh, then scripts up to HOST_PER_HOUR
+  assert.equal(40 - failed, HOST_PER_HOUR - 2);
 });
 
 test("hostile responses cannot make the client buffer without bound", async () => {

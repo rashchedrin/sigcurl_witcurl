@@ -145,7 +145,8 @@ async function verified(home: Home, a: Args): Promise<Resolution> {
 export async function main(argv: string[]): Promise<number> {
   const a = parse(argv);
   const cmd = a.pos[0];
-  const home = new Home();
+  // the client's home; `sigcurl node` never touches it
+  const home = cmd === "node" ? (null as unknown as Home) : new Home();
   switch (cmd) {
     case undefined:
     case "help":

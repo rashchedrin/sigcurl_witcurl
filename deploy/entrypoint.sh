@@ -8,6 +8,7 @@
 set -eu
 # volumes arrive root-owned; the key and log must belong to the node user
 chown -R node:node /data
+export HOME=/home/node
 set -- --dir /data --port 8080 --host "${NODE_HOST:-0.0.0.0}"
 for p in ${NODE_PEERS:-}; do set -- "$@" --peer "$p"; done
 [ -n "${TRUST_PROXY:-}" ] && set -- "$@" --trust-proxy "$TRUST_PROXY"

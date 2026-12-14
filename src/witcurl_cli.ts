@@ -1,13 +1,14 @@
 // witcurl: curl | sh, witnessed. Usage: witcurl help.
 
 import * as fs from "node:fs";
+import * as path from "node:path";
 import * as readline from "node:readline/promises";
 
 import { isMain } from "./main.ts";
 
 import { isHex, keyId, type KeyPair } from "./crypto.ts";
 import { Home, syncLog } from "./client.ts";
-import { alarms, HIGH } from "./alarms.ts";
+import { alarms, HIGH, urlHistory } from "./alarms.ts";
 import { witcurl, mark, moderators, prove, rate, reputation, scriptsOnPage, setModerators, type WitcurlResult } from "./witcurl.ts";
 import { lintGate, lintMode } from "./lint.ts";
 import { prepare, rewritePath } from "./rewrite.ts";
@@ -42,6 +43,11 @@ const HELP = `witcurl: curl | sh, witnessed by the sigcurl log network
                                        showing two histories; at all, or at one
                                        domain, address or URL. --all adds plain
                                        updates. Exit 1 if there is an alarm.
+  witcurl history <url> | --domain d | --ip a  [--since 7d] [--raw] [--json]
+                                       the hashes the witnesses saw at a URL
+                                       (or at every URL of a domain or address),
+                                       oldest first: when, how often, by which
+                                       nodes, from which address
   witcurl prove <file>                   show the signed witnesses of these exact
                                        bytes: which URL served them, and when
   witcurl rewrite <file-or-dir> [--write]  rewrite curl | sh, wget | bash,
@@ -70,7 +76,7 @@ function parse(argv: string[]): Args {
     }
     if (x.startsWith("--")) {
       const k = x.slice(2);
-      const v = ["net", "no-rewrite", "write", "no-keep", "accept-fresh", "all"].includes(k) ? "1" : argv[++i];
+      const v = ["net", "no-rewrite", "write", "no-keep", "accept-fresh", "all", "json", "raw"].includes(k) ? "1" : argv[++i];
       if (v === undefined) throw new Error(`${x} needs a value`);
       a.flags.set(k, [...(a.flags.get(k) ?? []), v]);
     } else a.pos.push(x);
@@ -187,6 +193,39 @@ export async function main(argv: string[]): Promise<number> {
       }
       if (f.ip) console.log("(only witnesses that recorded an address can match --ip; older ones did not)");
       return high ? 1 : 0;
+    }
+    case "history": {
+      const since = flag(a, "since");
+      const m = since?.match(/^(\d+)([dhm])$/);
+      if (since && !m) throw new Error("--since <n>d|h|m");
+      const target = { url: a.pos[1], domain: flag(a, "domain"), ip: flag(a, "ip"), since: m ? Date.now() - Number(m[1]) * { d: 86400_000, h: 3600_000, m: 60_000 }[m[2] as "d" | "h" | "m"] : undefined };
+      if (!target.url && !target.domain && !target.ip) throw new Error("witcurl history <url> | --domain <d> | --ip <address>");
+      const r = await urlHistory(home, target);
+      for (const n of r.notes) console.error(`  note: ${n}`);
+      if (flag(a, "json") === "1") {
+        console.log(JSON.stringify(r.histories, null, 2));
+        return 0;
+      }
+      if (!r.histories.length) {
+        console.log(`no witnesses of ${target.url ?? target.domain ?? target.ip} in the logs`);
+        return 1;
+      }
+      const at = (t: number) => new Date(t).toISOString().slice(0, 16).replace("T", " ") + "Z";
+      const kept = (c: string) => fs.existsSync(path.join(home.dir, "evidence", c));
+      for (const h of r.histories) {
+        console.log(`${h.url}  (${h.versions} version(s), ${h.witnesses} witness(es))`);
+        if (flag(a, "raw") === "1") {
+          for (const o of h.raw) console.log(`  ${at(o.time)}  ${o.node.slice(0, 8)}  ${o.ip ?? "-"}  sha256 ${o.content}${o.size !== undefined ? `  ${o.size} bytes` : ""}`);
+          continue;
+        }
+        for (const x of h.runs) {
+          const span = x.first === x.last ? at(x.first) : `${at(x.first)} .. ${at(x.last)}`;
+          console.log(`  ${span}  sha256 ${x.content}${x === h.runs.at(-1) ? "  (current)" : ""}${kept(x.content) ? "  (you have a copy)" : ""}`);
+          console.log(`      ${x.witnesses} witness(es) by ${x.nodes.map((k) => k.slice(0, 8)).join(" ")}${x.ips.length ? `  from ${x.ips.join(", ")}` : ""}${x.size !== undefined ? `  ${x.size} bytes` : ""}`);
+          for (const f of x.flags) console.log(`      ! ${f}`);
+        }
+      }
+      return 0;
     }
     case "rewrite": {
       // curl | sh in your own scripts, rewritten to witcurl

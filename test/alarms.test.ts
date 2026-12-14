@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { findAlarms, filterAlarms, type Seen } from "../src/alarms.ts";
+import { findAlarms, filterAlarms, runsOf, type Seen } from "../src/alarms.ts";
 
 const H = 3600_000;
 const M = 60_000;
@@ -61,4 +61,15 @@ test("filters: domain (host, subdomain, registrable), address, url", () => {
   assert.deepEqual(urls({ ip: "192.0.2.1" }), ["-", "https://other.net/x.sh"]);
   assert.deepEqual(urls({ url: "https://other.net/x.sh" }), ["-", "https://other.net/x.sh"]);
   assert.deepEqual(urls({ since: NOW - 60 * M }), ["-"]);
+});
+
+test("history: runs of the same bytes, so a swap that came and went is three runs", () => {
+  const flags = new Map([[B, ["marked malicious"]]]);
+  const runs = runsOf(seen("https://get.example.com/i.sh", [[A, 10 * H, "n1", "203.0.113.7"], [A, 9 * H, "n2"], [B, 3 * H, "n1"], [A, 2 * H, "n2", "203.0.113.8"], [A, H, "n1"]]), flags);
+  assert.deepEqual(runs.map((r) => [r.content[0], r.witnesses]), [["a", 2], ["b", 1], ["a", 2]]);
+  assert.deepEqual(runs[0].nodes, ["n1", "n2"]);
+  assert.deepEqual(runs[0].ips, ["203.0.113.7"]);
+  assert.deepEqual(runs[1].flags, ["marked malicious"]);
+  assert.equal(runs[2].first, NOW - 2 * H);
+  assert.equal(runs[2].last, NOW - H);
 });

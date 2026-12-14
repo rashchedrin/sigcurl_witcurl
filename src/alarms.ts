@@ -32,7 +32,7 @@ export type Alarm = {
   what: string;
 };
 
-export type Seen = { url: string; content: string; time: number; node: string; ip?: string };
+export type Seen = { url: string; content: string; time: number; node: string; ip?: string; size?: number };
 export type Judgement = { content: string; time: number; signer: string; note: string; trusted: boolean };
 export type Takedown = { content: string; time: number; signer: string; reason: string };
 
@@ -78,15 +78,19 @@ export function findAlarms(seen: Seen[], verdicts: Judgement[], takedowns: Taked
   const byUrl = new Map<string, Seen[]>();
   for (const s of [...seen].sort((a, b) => a.time - b.time)) byUrl.set(s.url, [...(byUrl.get(s.url) ?? []), s]);
   for (const [url, obs] of byUrl) out.push(...urlAlarms(url, obs, settleMs, now));
-  // bytes are tied to a domain and address through the witnesses of them
+  // bytes are tied to domains and addresses through the witnesses of them:
+  // one alarm at every url that served them (or one at no url, if none did)
   const where = (content: string) => {
     const xs = seen.filter((s) => s.content === content);
-    const url = xs[0]?.url;
-    const host = url ? new URL(url).host : undefined;
-    return { url, host, domain: host ? registrable(host) : undefined, ips: [...new Set(xs.map((s) => s.ip).filter((i): i is string => !!i))] };
+    const urls = [...new Set(xs.map((s) => s.url))];
+    if (!urls.length) return [{ ips: [] as string[] }];
+    return urls.map((url) => {
+      const host = new URL(url).host;
+      return { url, host, domain: registrable(host), ips: [...new Set(xs.filter((s) => s.url === url).map((s) => s.ip).filter((i): i is string => !!i))] };
+    });
   };
-  for (const v of verdicts) out.push({ kind: "MALICIOUS", time: v.time, ...where(v.content), hashes: [v.content], nodes: [v.signer], what: `marked malicious by ${v.trusted ? "a moderator you trust" : "an untrusted moderator"} ${v.signer.slice(0, 16)}${v.note ? ": " + v.note : ""}` });
-  for (const t of takedowns) out.push({ kind: "TAKEDOWN", time: t.time, ...where(t.content), hashes: [t.content], nodes: [t.signer], what: `taken down by node ${t.signer.slice(0, 16)}: ${t.reason}` });
+  for (const v of verdicts) for (const w of where(v.content)) out.push({ kind: "MALICIOUS", time: v.time, ...w, hashes: [v.content], nodes: [v.signer], what: `marked malicious by ${v.trusted ? "a moderator you trust" : "an untrusted moderator"} ${v.signer.slice(0, 16)}${v.note ? ": " + v.note : ""}` });
+  for (const t of takedowns) for (const w of where(t.content)) out.push({ kind: "TAKEDOWN", time: t.time, ...w, hashes: [t.content], nodes: [t.signer], what: `taken down by node ${t.signer.slice(0, 16)}: ${t.reason}` });
   for (const p of problems) out.push({ kind: "EQUIVOCATION", time: now, ips: [], hashes: [], nodes: [], what: p });
   return out.sort((a, b) => b.time - a.time);
 }
@@ -112,7 +116,7 @@ export function filterAlarms(xs: Alarm[], f: AlarmFilter): Alarm[] {
 }
 
 // everything the configured logs hold, from verified mirrors
-export async function alarms(home: Home, f: AlarmFilter, now = Date.now()): Promise<{ alarms: Alarm[]; notes: string[]; witnesses: number }> {
+async function collect(home: Home, now: number): Promise<{ ok: View[]; notes: string[]; seen: Seen[]; verdicts: Judgement[]; takedowns: Takedown[] }> {
   const cfg = home.config();
   const keys = cfg.logs.map((l) => l.key);
   const trusted = new Set(Object.keys(moderators(home)));
@@ -130,7 +134,7 @@ export async function alarms(home: Home, f: AlarmFilter, now = Date.now()): Prom
       const b = e.body;
       if (b.kind === "witness" && keys.includes(b.signer)) {
         const w = b as WitnessBody;
-        seen.push({ url: w.url, content: w.content, time: w.time, node: w.signer, ip: w.ip });
+        seen.push({ url: w.url, content: w.content, time: w.time, node: w.signer, ip: w.ip, size: w.size });
       } else if (b.kind === "verdict" && (b as VerdictBody).malicious) {
         const x = b as VerdictBody;
         verdicts.push({ content: x.content, time: x.time, signer: x.signer, note: x.note, trusted: trusted.has(x.signer) });
@@ -147,9 +151,62 @@ export async function alarms(home: Home, f: AlarmFilter, now = Date.now()): Prom
     const k = x.signer + x.content;
     latest.set(k, Math.max(latest.get(k) ?? 0, x.time));
   }
-  const current = verdicts.filter((v) => latest.get(v.signer + v.content) === v.time);
+  return { ok, notes, seen: seen.sort((a, b) => a.time - b.time), verdicts: verdicts.filter((v) => latest.get(v.signer + v.content) === v.time), takedowns };
+}
+
+export async function alarms(home: Home, f: AlarmFilter, now = Date.now()): Promise<{ alarms: Alarm[]; notes: string[]; witnesses: number }> {
+  const { ok, notes, seen, verdicts, takedowns } = await collect(home, now);
   const problems = await gossip(ok);
-  const settleMs = (cfg.settle_s ?? 3600) * 1000;
-  const xs = filterAlarms(findAlarms(seen, current, takedowns, problems, settleMs, now), f);
+  const settleMs = (home.config().settle_s ?? 3600) * 1000;
+  const xs = filterAlarms(findAlarms(seen, verdicts, takedowns, problems, settleMs, now), f);
   return { alarms: xs, notes, witnesses: seen.length };
+}
+
+// History
+// -------
+
+// a stretch of time in which every witness of a url saw the same bytes
+export type Run = { content: string; first: number; last: number; witnesses: number; nodes: string[]; ips: string[]; size?: number; flags: string[] };
+export type UrlHistory = { url: string; runs: Run[]; versions: number; witnesses: number; raw: Seen[] };
+
+// one url's witnesses, oldest first, as runs of the same bytes: A, B, A is
+// three runs, so a swap that came and went is plain to see
+export function runsOf(obs: Seen[], flags: Map<string, string[]>): Run[] {
+  const runs: Run[] = [];
+  for (const o of [...obs].sort((a, b) => a.time - b.time)) {
+    const r = runs.at(-1);
+    if (r && r.content === o.content) {
+      r.last = o.time;
+      r.witnesses++;
+      if (!r.nodes.includes(o.node)) r.nodes.push(o.node);
+      if (o.ip && !r.ips.includes(o.ip)) r.ips.push(o.ip);
+    } else {
+      runs.push({ content: o.content, first: o.time, last: o.time, witnesses: 1, nodes: [o.node], ips: o.ip ? [o.ip] : [], size: o.size, flags: flags.get(o.content) ?? [] });
+    }
+  }
+  return runs;
+}
+
+// the hash history of a url, or of every url at a domain (host, subdomain or
+// registrable domain) or address
+export async function urlHistory(home: Home, target: { url?: string; domain?: string; ip?: string; since?: number }, now = Date.now()): Promise<{ histories: UrlHistory[]; notes: string[] }> {
+  const c = await collect(home, now);
+  const { notes, verdicts, takedowns } = c;
+  const seen = c.seen.filter((s) => target.since === undefined || s.time >= target.since);
+  const flags = new Map<string, string[]>();
+  const add = (c: string, f: string) => flags.set(c, [...(flags.get(c) ?? []), f]);
+  for (const v of verdicts) add(v.content, `marked malicious by ${v.trusted ? "a trusted" : "an untrusted"} moderator ${v.signer.slice(0, 8)}`);
+  for (const t of takedowns) add(t.content, `taken down by node ${t.signer.slice(0, 8)}`);
+  const d = target.domain?.toLowerCase().replace(/\.$/, "");
+  const urls = [...new Set(seen.map((s) => s.url))].filter((u) => {
+    if (target.url) return u === target.url;
+    if (target.ip) return seen.some((s) => s.url === u && s.ip === target.ip);
+    const h = new URL(u).hostname.toLowerCase();
+    return !!d && (h === d || h.endsWith("." + d) || registrable(h) === d);
+  }).sort();
+  const histories = urls.map((url) => {
+    const obs = seen.filter((s) => s.url === url);
+    return { url, runs: runsOf(obs, flags), versions: new Set(obs.map((o) => o.content)).size, witnesses: obs.length, raw: obs };
+  });
+  return { histories, notes };
 }

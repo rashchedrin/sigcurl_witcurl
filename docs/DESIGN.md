@@ -322,6 +322,17 @@ through a proxy). Witnesses made before that field existed have none, so
 witnesses' is refused and keeps the evidence, but does not yet report it to
 the network, so that is not an alarm here.
 
+### History: which bytes a URL served, and when
+
+`witcurl history <url>` reads the same verified mirrors and lists the
+hashes witnessed at that URL as runs, oldest first: a version swapped in and
+back again shows as three runs. Each run has its first and last sighting,
+the number of witnesses, the nodes, the addresses (on newer witnesses), the
+size, and any malicious mark or takedown. The current version is marked, and
+so is a version you have a copy of in `$SIGCURL_HOME/evidence/`. `--domain`
+and `--ip` list every URL at a site or an address, `--since` narrows it,
+`--raw` prints every witness, `--json` is for scripts.
+
 ## ShellCheck (a linter, not a malware scanner)
 
 Before `cat`, `run` or `verify` hands over the bytes, sigcurl and witcurl run

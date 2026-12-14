@@ -187,14 +187,35 @@ async function get1(u: URL, o: FetchOpts): Promise<{ status: number; location?: 
   });
 }
 
+// the lines of page text that pipe a download into a shell
+function shellLines(page: string): string[] {
+  // block tags end a line: minified pages put everything on one line
+  const lines = page.slice(0, MAX_PAGE).replace(/<\/?(p|div|pre|code|li|br|tr|td|h[1-6]|button|section|article|header|footer|main|nav|table|blockquote|script|style)\b[^>]*>/gi, "\n").replace(/<[^>]*>/g, " ").replace(/&amp;/g, "&").replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"').split(/\n/);
+  const pipe = /\|\s*(sudo\s+(-\S+\s+)*)?(env\s+\S+\s+)*(sh|bash|zsh|dash|ksh)\b/;
+  return lines.filter((l) => l.length <= 4096 && pipe.test(l) && /\b(curl|wget|fetch)\b/.test(l));
+}
+
 // does page text tell people to pipe this URL into a shell?
 export function endorses(page: string, url: string): boolean {
   const u = new URL(url);
   const forms = new Set([url, u.href, u.host + u.pathname + u.search, u.pathname + u.search].filter((s) => s.length > 1));
-  // block tags end a line: minified pages put everything on one line
-  const lines = page.slice(0, MAX_PAGE).replace(/<\/?(p|div|pre|code|li|br|tr|td|h[1-6]|button|section|article|header|footer|main|nav|table|blockquote|script|style)\b[^>]*>/gi, "\n").replace(/<[^>]*>/g, " ").replace(/&amp;/g, "&").replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"').split(/\n/);
-  const pipe = /\|\s*(sudo\s+(-\S+\s+)*)?(env\s+\S+\s+)*(sh|bash|zsh|dash|ksh)\b/;
-  return lines.some((l) => l.length <= 4096 && pipe.test(l) && /\b(curl|wget|fetch)\b/.test(l) && [...forms].some((f) => l.includes(f)));
+  return shellLines(page).some((l) => [...forms].some((f) => l.includes(f)));
+}
+
+// every URL the page tells people to pipe into a shell, in page order
+export function pipedUrls(page: string): string[] {
+  const out = new Set<string>();
+  for (const l of shellLines(page)) {
+    for (const m of l.matchAll(/https?:\/\/[^\s'"`<>|;)]+/g)) {
+      const raw = m[0].replace(/[.,]+$/, "");
+      try {
+        out.add(new URL(raw).href);
+      } catch {
+        // not a URL after all
+      }
+    }
+  }
+  return [...out];
 }
 
 export class WitnessDesk {

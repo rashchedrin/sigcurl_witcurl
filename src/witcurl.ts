@@ -17,7 +17,7 @@ import * as Core from "./core.ts";
 import { gossip, quorumOf, readCapped, syncLog, type Home, type View } from "./client.ts";
 import { entryBytes, sigOk, type Envelope, type WitnessBody } from "./events.ts";
 import * as M from "./merkle.ts";
-import { guardedGet, WINDOW_MS } from "./witness.ts";
+import { guardedGet, MAX_PAGE, pipedUrls, WINDOW_MS } from "./witness.ts";
 import { moderation, type Mark } from "./moderation.ts";
 import { solveWitness } from "./pow.ts";
 
@@ -54,6 +54,15 @@ async function post<T>(url: string, v: unknown): Promise<T> {
 
 // Fetching
 // --------
+
+// the scripts a page tells people to curl | sh: on its own host (the only
+// ones it can vouch for), and elsewhere
+export async function scriptsOnPage(page: string): Promise<{ same: string[]; other: string[] }> {
+  const { body } = await guardedGet(page, { allowPrivate: true, proxyEnv: true, max: MAX_PAGE, truncate: true });
+  const host = new URL(page).host;
+  const all = pipedUrls(body.toString("utf8"));
+  return { same: all.filter((u) => new URL(u).host === host), other: all.filter((u) => new URL(u).host !== host) };
+}
 
 export async function witcurl(home: Home, url: string, opts: WitcurlOpts = {}): Promise<WitcurlResult> {
   const cfg = home.config();

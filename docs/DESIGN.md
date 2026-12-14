@@ -269,7 +269,9 @@ moderator's whole track record is public.
 - A node only fetches a URL that the same host tells users to pipe into a
   shell. The check reads the site's front page, or a page on the same host
   that you pass with `--page`, and looks for the URL next to `curl ... | sh`
-  or `| bash`.
+  or `| bash`. (With `--page` alone, the client reads the same lines on that
+  page to find the script, and asks which one if there are several and it
+  is at a terminal; piped, it never asks.)
 - Each URL is fetched once per minute per node. Every request a node makes
   (page check, script, each redirect) is charged three budgets: 30 an hour
   for the host, 60 for its registrable domain, and 30 for the address the

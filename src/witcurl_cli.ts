@@ -1,12 +1,13 @@
 // witcurl: curl | sh, witnessed. Usage: witcurl help.
 
 import * as fs from "node:fs";
+import * as readline from "node:readline/promises";
 
 import { isMain } from "./main.ts";
 
 import { isHex, keyId, type KeyPair } from "./crypto.ts";
 import { Home, syncLog } from "./client.ts";
-import { witcurl, mark, moderators, prove, rate, reputation, setModerators, type WitcurlResult } from "./witcurl.ts";
+import { witcurl, mark, moderators, prove, rate, reputation, scriptsOnPage, setModerators, type WitcurlResult } from "./witcurl.ts";
 import { lintGate, lintMode } from "./lint.ts";
 import { prepare, rewritePath } from "./rewrite.ts";
 import { runSandboxed } from "./sandbox.ts";
@@ -17,7 +18,10 @@ const HELP = `witcurl: curl | sh, witnessed by the sigcurl log network
                                        witnessed the same bytes (else nothing)
   witcurl run <url> [--net] [--rw d] [-- args]   the same, run in the sandbox
   witcurl check <url>                    the report only
-      --page <url>       the page that tells you to curl | sh it (same host)
+      --page <url>       the page that tells you to curl | sh it (same host);
+                         with --page the <url> may be left out: witcurl finds
+                         it on the page (and asks, if there are several and
+                         you are at a terminal)
       --min-reputation <n>  also trust moderators your moderators rate >= n
       --lint off|warn|strict  ShellCheck first (default warn; strict refuses
                          errors and warnings). A linter: bugs, not malice.
@@ -84,7 +88,37 @@ function report(r: WitcurlResult): void {
   for (const l of r.why) console.error(`  ${l}`);
 }
 
+// no url but a page: the script the page tells people to curl | sh; if it
+// names several, ask (only at a terminal: never when the output is piped)
+async function fromPage(page: string, interactive: boolean): Promise<string> {
+  const { same, other } = await scriptsOnPage(page);
+  const host = new URL(page).host;
+  if (same.length === 0) {
+    const elsewhere = other.length ? `; it does name scripts on other hosts, which it cannot vouch for:\n  ${other.join("\n  ")}` : "";
+    throw new Error(`${page} has no \`curl ... | sh\` line for a script on ${host}${elsewhere}`);
+  }
+  if (same.length === 1) {
+    console.error(`witcurl: ${page} says: curl ${same[0]} | sh`);
+    return same[0];
+  }
+  const list = same.map((u, i) => `  ${i + 1}) ${u}`).join("\n");
+  if (!interactive) throw new Error(`${page} names ${same.length} scripts; pick one:\n${list}\nwitcurl <url> --page ${page}`);
+  console.error(`witcurl: ${page} names ${same.length} scripts:\n${list}`);
+  const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    const n = Number((await rl.question(`which one (1-${same.length})? `)).trim());
+    if (!Number.isInteger(n) || n < 1 || n > same.length) throw new Error("no script chosen");
+    return same[n - 1];
+  } finally {
+    rl.close();
+  }
+}
+
+const atTerminal = () => Boolean(process.stdin.isTTY && process.stdout.isTTY && process.stderr.isTTY);
+
 async function witnessed(home: Home, a: Args, url: string | undefined): Promise<WitcurlResult> {
+  const page = flag(a, "page");
+  if (!url && page) url = await fromPage(page, atTerminal());
   if (!url) throw new Error("witcurl <url>");
   const min = flag(a, "min-reputation");
   const r = await witcurl(home, url, { page: flag(a, "page"), minReputation: min === undefined ? undefined : Number(min), keep: flag(a, "no-keep") !== "1", acceptFresh: flag(a, "accept-fresh") === "1" });
@@ -98,6 +132,9 @@ export async function main(argv: string[]): Promise<number> {
   const cmd = a.pos[0];
   switch (cmd) {
     case undefined:
+      if (flag(a, "page")) return pipeOut(home, a, undefined);
+      console.log(HELP);
+      return 0;
     case "help":
       console.log(HELP);
       return 0;
@@ -162,15 +199,20 @@ export async function main(argv: string[]): Promise<number> {
     default: {
       // witcurl <url> | sh
       if (!/^https?:\/\//.test(cmd)) throw new Error(`unknown command ${cmd}; witcurl help`);
-      const r = await witnessed(home, a, cmd);
-      const body = r.verdict.run ? prepare(r.body, flag(a, "no-rewrite") !== "1") : null;
-      if (!body || !lintGate(body, lintMode(flag(a, "lint")))) return 1;
-      // a pipe hands the script to a shell outside the sandbox: say so
-      if (!process.stdout.isTTY) console.error("witcurl: verified, but `| sh` runs it with your full permissions, outside the sandbox; `witcurl run ...` runs it sandboxed");
-      process.stdout.write(body);
-      return 0;
+      return pipeOut(home, a, cmd);
     }
   }
+}
+
+// witcurl <url> | sh: the bytes on stdout, only once witnessed
+async function pipeOut(home: Home, a: Args, url: string | undefined): Promise<number> {
+  const r = await witnessed(home, a, url);
+  const body = r.verdict.run ? prepare(r.body, flag(a, "no-rewrite") !== "1") : null;
+  if (!body || !lintGate(body, lintMode(flag(a, "lint")))) return 1;
+  // a pipe hands the script to a shell outside the sandbox: say so
+  if (!process.stdout.isTTY) console.error("witcurl: verified, but `| sh` runs it with your full permissions, outside the sandbox; `witcurl run ...` runs it sandboxed");
+  process.stdout.write(body);
+  return 0;
 }
 
 // run as a program (not imported by a test); import.meta.main needs Node 24

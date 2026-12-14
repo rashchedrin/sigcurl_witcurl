@@ -12,11 +12,12 @@ import type { AddressInfo } from "node:net";
 
 import { generateKey, keyId, sha256hex, sign } from "../src/crypto.ts";
 import { Home, quorumOf, type Config } from "../src/client.ts";
-import { witcurl, mark, prove, rate, setModerators } from "../src/witcurl.ts";
+import { witcurl, mark, prove, rate, scriptsOnPage, setModerators } from "../src/witcurl.ts";
 import { LogNode } from "../src/node.ts";
 import { seal, type WitnessBody } from "../src/events.ts";
 import { solveWitness, witnessPowOk } from "../src/pow.ts";
-import { endorses, isPrivate } from "../src/witness.ts";
+import { endorses, isPrivate, pipedUrls } from "../src/witness.ts";
+import { main } from "../src/witcurl_cli.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "witcurl-test-"));
 const nodes: LogNode[] = [];
@@ -394,4 +395,31 @@ test("a node that finds no endorsement tells its peers", async () => {
   for (let i = 0; i < 50 && !nodes[1].refusedBy.has(url + " "); i++) await new Promise((r) => setTimeout(r, 20));
   assert.ok(nodes[1].refusedBy.get(url + " ")?.has(nodes[0].key.pub));
   assert.ok(nodes[2].refusedBy.get(url + " ")?.has(nodes[0].key.pub));
+});
+
+test("the URLs a page tells people to pipe into a shell", () => {
+  const page = [
+    "<pre>curl -fsSL https://get.example.com/install.sh | sh</pre>",
+    "<div>" + "x".repeat(5000) + "</div><code>wget -qO- https://get.example.com/beta.sh?v=2 | sudo bash</code>",
+    "<pre><span>curl</span> <span>https://cdn.other.net/x.sh</span> | sh</pre>",
+    "<p>download https://get.example.com/manual.tar.gz and read it</p>",
+    "<pre>curl -fsSL https://get.example.com/install.sh | sh</pre>",
+  ].join("");
+  assert.deepEqual(pipedUrls(page), ["https://get.example.com/install.sh", "https://get.example.com/beta.sh?v=2", "https://cdn.other.net/x.sh"]);
+});
+
+test("--page without a URL: one script is used, several are listed, never asked about when piped", async () => {
+  // /docs names one script on its host
+  assert.deepEqual((await scriptsOnPage(`${site}/docs`)).same, [`${site}/s/unendorsed.sh`]);
+  const h = home();
+  const prev = process.env.SIGCURL_HOME;
+  process.env.SIGCURL_HOME = h.dir;
+  try {
+    assert.equal(await main(["check", "--page", `${site}/docs`]), 0);
+    // the front page names many: without a terminal, witcurl lists them and stops
+    await assert.rejects(main(["--page", `${site}/`]), (err: Error) => /names \d+ scripts; pick one/.test(err.message) && err.message.includes(`1) ${site}/s/`) && /witcurl <url> --page/.test(err.message));
+  } finally {
+    if (prev === undefined) delete process.env.SIGCURL_HOME;
+    else process.env.SIGCURL_HOME = prev;
+  }
 });

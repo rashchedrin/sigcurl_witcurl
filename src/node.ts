@@ -29,14 +29,14 @@ import * as http from "node:http";
 import * as https from "node:https";
 import * as path from "node:path";
 
-import { generateKey, isHex, keyId, sha256hex, type KeyPair } from "./crypto.ts";
+import { generateKey, isHex, keyId, sha256hex, sign, verify, type KeyPair } from "./crypto.ts";
 import { nodeFetch, registerPins, selfSignedCert } from "./tls.ts";
 import * as Core from "./core.ts";
 import { entryBytes, entryHash, replayKeys, seal, shapeError, signSTH, sigOk, sthOk, type Envelope, type PublishBody, type STH, type TakedownBody, type WitnessBody } from "./events.ts";
 import { readCapped } from "./client.ts";
 import { Limiter, type Limit } from "./limits.ts";
-import { DEFAULT_POW_BITS, needsPow, powOk } from "./pow.ts";
-import { JITTER_MS, WitnessDesk } from "./witness.ts";
+import { DEFAULT_POW_BITS, DEFAULT_WITNESS_POW_BITS, needsPow, powOk, witnessPowOk } from "./pow.ts";
+import { JITTER_MS, NEGATIVE_TTL_MS, WitnessDesk } from "./witness.ts";
 import * as M from "./merkle.ts";
 
 export const MAX_ENTRY = 8 * 1024;
@@ -49,6 +49,7 @@ export const MAX_WITNESS_SKEW_MS = 2 * 60_000;
 export type NodeOpts = {
   allowPrivate: boolean; // witcurl may witness private addresses (tests only)
   powBits: number;
+  witnessPowBits: number; // work a client pays this node per witness request
   maxBlob: number;
   diskQuota: number; // all blobs together
   publisherQuota: number; // all of one publisher's releases together
@@ -73,6 +74,7 @@ export type NodeOpts = {
 export const DEFAULTS: NodeOpts = {
   allowPrivate: false,
   powBits: DEFAULT_POW_BITS,
+  witnessPowBits: DEFAULT_WITNESS_POW_BITS,
   maxBlob: 16 * 1024 * 1024,
   diskQuota: 10 * 1024 ** 3,
   publisherQuota: 512 * 1024 ** 2,
@@ -91,9 +93,15 @@ export const DEFAULTS: NodeOpts = {
 const READS: Limit = { budget: 1200, windowMs: 60_000 };
 const WRITES: Limit = { budget: 60, windowMs: 60_000 };
 const WITNESS: Limit = { budget: 20, windowMs: 60_000 };
+const UNENDORSED: Limit = { budget: 600, windowMs: 60_000 }; // refusal notes from a peer
 const BLOB_MB: Limit = { budget: 512, windowMs: 60_000 }; // megabytes served
 
 export type Peer = { url: string; key: string };
+
+// a peer's note that a page does not endorse a url: shared in memory only,
+// never logged, so unendorsed hosts are not asked by every node
+export type Unendorsed = { body: { kind: "unendorsed"; url: string; page: string; signer: string; time: number }; sig: string };
+const UNENDORSED_DOMAIN = "sigcurl-unendorsed-v1";
 
 export type Equivocation = { log: string; a: STH; b: STH; why: string };
 
@@ -125,11 +133,14 @@ export class LogNode {
   equivocations: Equivocation[] = [];
   head: STH | null = null;
   watched = new Map<string, { page?: string; until: number; next: number }>(); // urls this node re-checks
+  refusedBy = new Map<string, Map<string, number>>(); // "url page" -> peer key -> when it found no endorsement
   now: () => number = Date.now;
 
   constructor(dir: string, peers: Peer[] = [], opts: Partial<NodeOpts> | boolean = {}) {
     this.opts = { ...DEFAULTS, ...(typeof opts === "boolean" ? { allowPrivate: opts } : opts) };
     this.desk = new WitnessDesk(this.opts.allowPrivate, { iface: this.opts.fetchIface, proxy: this.opts.fetchProxy }, this.opts.jitterMs);
+    this.desk.peersRefused = (url, page) => this.peersRefused(url, page);
+    this.desk.onUnendorsed = (url, page) => void this.shareUnendorsed(url, page);
     this.dir = dir;
     this.peers = peers;
     fs.mkdirSync(path.join(dir, "blobs"), { recursive: true });
@@ -463,6 +474,42 @@ export class LogNode {
     }
   }
 
+  // Shared refusals
+  // ---------------
+
+  // tell every peer that this page does not endorse this url
+  async shareUnendorsed(url: string, page: string | undefined): Promise<void> {
+    const body = { kind: "unendorsed" as const, url, page: page ?? "", signer: this.key.pub, time: this.now() };
+    const note: Unendorsed = { body, sig: sign(UNENDORSED_DOMAIN, body, this.key.priv) };
+    registerPins(this.peers);
+    await Promise.all(this.peers.map((p) => nodeFetch(`${p.url}/v1/unendorsed`, { method: "POST", body: JSON.stringify(note), headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(15_000) }).catch(() => undefined)));
+  }
+
+  // a peer's note, kept for as long as our own refusals are
+  acceptUnendorsed(note: Unendorsed): void {
+    const b = note?.body;
+    if (!b || b.kind !== "unendorsed" || typeof b.url !== "string" || typeof b.page !== "string" || b.url.length > 2048 || b.page.length > 2048 || !Number.isFinite(b.time)) throw new Error("bad note");
+    if (!this.peers.some((p) => p.key === b.signer)) throw new Error("not from a peer");
+    if (Math.abs(this.now() - b.time) > MAX_WITNESS_SKEW_MS) throw new Error("note too old or too new");
+    if (!verify(UNENDORSED_DOMAIN, b, note.sig, b.signer)) throw new Error("bad signature");
+    const key = b.url + " " + b.page;
+    const by = this.refusedBy.get(key) ?? new Map<string, number>();
+    by.set(b.signer, b.time);
+    this.refusedBy.set(key, by);
+    if (this.refusedBy.size > 100_000) this.refusedBy.clear();
+  }
+
+  // how many peers recently found no endorsement, when that is enough to
+  // skip the fetch: at least max(2, a third of the peers), so one lying peer
+  // cannot stop this node from witnessing
+  peersRefused(url: string, page: string | undefined): number {
+    const by = this.refusedBy.get(url + " " + (page ?? ""));
+    if (!by) return 0;
+    const t = this.now();
+    const n = [...by.values()].filter((at) => t - at < NEGATIVE_TTL_MS).length;
+    return n >= Math.max(2, Math.ceil(this.peers.length / 3)) ? n : 0;
+  }
+
   // one round: pull every peer's head, push ours to every peer
   async gossipOnce(): Promise<void> {
     registerPins(this.peers);
@@ -506,7 +553,7 @@ export class LogNode {
     const write = req.method !== "GET";
     this.limit(req, write ? "write" : "read", write ? WRITES : READS);
     if (req.method === "GET" && p === "/v1/sth") return send(res, 200, this.sth());
-    if (req.method === "GET" && p === "/v1/info") return send(res, 200, { log: this.id, key: this.key.pub, peers: this.peers, powBits: this.opts.powBits });
+    if (req.method === "GET" && p === "/v1/info") return send(res, 200, { log: this.id, key: this.key.pub, peers: this.peers, powBits: this.opts.powBits, witnessPowBits: this.opts.witnessPowBits });
     if (req.method === "GET" && p === "/v1/entries") {
       const start = q("start");
       const end = Math.min(q("end"), this.entries.length, start + 1000);
@@ -556,8 +603,14 @@ export class LogNode {
     }
     if (req.method === "POST" && p === "/v1/witness") {
       this.limit(req, "witness", WITNESS);
-      const { url, page } = JSON.parse((await body(req, 1 << 14)).toString()) as { url: string; page?: string };
+      const { url, page, pow } = JSON.parse((await body(req, 1 << 14)).toString()) as { url: string; page?: string; pow?: unknown };
+      if (!witnessPowOk(this.key.pub, url, page, pow, this.opts.witnessPowBits, this.now())) throw new Error(`needs proof of work (${this.opts.witnessPowBits} bits, see /v1/info witnessPowBits)`);
       return send(res, 200, await this.witness(url, page));
+    }
+    if (req.method === "POST" && p === "/v1/unendorsed") {
+      this.limit(req, "unendorsed", UNENDORSED);
+      this.acceptUnendorsed(JSON.parse((await body(req, 1 << 13)).toString()) as Unendorsed);
+      return send(res, 200, { ok: true });
     }
     if (req.method === "GET" && p === "/v1/witnessed") {
       return send(res, 200, { indices: this.witnessed.get(u.searchParams.get("url") ?? "") ?? [] });

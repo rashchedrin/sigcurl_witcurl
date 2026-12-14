@@ -209,6 +209,10 @@ export class WitnessDesk {
   fetches = 0; // how many times this node actually fetched a script
 
   fetchOpts: Pick<FetchOpts, "iface" | "proxy">;
+  // shared refusals: how many peers (enough of them) found no endorsement,
+  // and what to do when this node finds none
+  peersRefused: (url: string, page: string | undefined) => number = () => 0;
+  onUnendorsed: (url: string, page: string | undefined) => void = () => undefined;
   jitterMs: number;
 
   constructor(allowPrivate = false, fetchOpts: Pick<FetchOpts, "iface" | "proxy"> = {}, jitterMs = JITTER_MS) {
@@ -224,6 +228,8 @@ export class WitnessDesk {
     if (t !== undefined && this.now() - t < ENDORSE_TTL_MS) return;
     const no = this.refused.get(key);
     if (no !== undefined && this.now() - no < NEGATIVE_TTL_MS) throw new Error(`${u.host} does not tell users to pipe ${url} into a shell; witcurl will not fetch it`);
+    const peers = this.peersRefused(url, page);
+    if (peers > 0) throw new Error(`${u.host} does not tell users to pipe ${url} into a shell (${peers} peer nodes checked); witcurl will not fetch it`);
     const pages = page ? [page] : [`${u.protocol}//${u.host}/`];
     for (const p of pages) {
       if (new URL(p).host !== u.host) throw new Error("the page must be on the script's own host");
@@ -243,6 +249,7 @@ export class WitnessDesk {
     }
     this.refused.set(key, this.now());
     if (this.refused.size > 100_000) this.refused.clear();
+    this.onUnendorsed(url, page);
     throw new Error(`${u.host} does not tell users to pipe ${url} into a shell; witcurl will not fetch it`);
   }
 

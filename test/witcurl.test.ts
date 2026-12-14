@@ -10,11 +10,12 @@ import * as path from "node:path";
 import { spawn } from "node:child_process";
 import type { AddressInfo } from "node:net";
 
-import { generateKey, keyId, sha256hex } from "../src/crypto.ts";
+import { generateKey, keyId, sha256hex, sign } from "../src/crypto.ts";
 import { Home, quorumOf, type Config } from "../src/client.ts";
 import { witcurl, mark, prove, rate, setModerators } from "../src/witcurl.ts";
 import { LogNode } from "../src/node.ts";
 import { seal, type WitnessBody } from "../src/events.ts";
+import { solveWitness, witnessPowOk } from "../src/pow.ts";
 import { endorses, isPrivate } from "../src/witness.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "witcurl-test-"));
@@ -81,7 +82,7 @@ before(async () => {
   for (const k of ["plain", "again", "targeted", "liar", "unendorsed", "modded", "rep", "outer", "inner", "third", "self", "upd-a", "upd-b", "upd-c", "upd-d", "upd-e"]) mode.set(k, "none");
   mode.set("targeted", "client");
   mode.set("liar", "first-node");
-  for (let i = 0; i < 3; i++) nodes.push(new LogNode(path.join(tmp, `log${i}`), [], { allowPrivate: true, powBits: 8, limitScale: 1000, fetchIface: "127.0.0.2", jitterMs: 0 }));
+  for (let i = 0; i < 3; i++) nodes.push(new LogNode(path.join(tmp, `log${i}`), [], { allowPrivate: true, powBits: 8, witnessPowBits: 4, limitScale: 1000, fetchIface: "127.0.0.2", jitterMs: 0 }));
   const urls: string[] = [];
   for (const n of nodes) {
     const s = await n.listen(0, "127.0.0.1", 0);
@@ -335,4 +336,62 @@ test("a quorum of 0 means automatic: every log, up to three", () => {
   assert.equal(quorumOf({ logs: logs(3), quorum: 0, max_age_s: 600 }), 3);
   assert.equal(quorumOf({ logs: logs(6), quorum: 0, max_age_s: 600 }), 4);
   assert.equal(quorumOf({ logs: logs(6), quorum: 2, max_age_s: 600 }), 2);
+});
+
+test("a witness request costs proof of work, bound to the node, the url and the minute", async () => {
+  const url = `${site}/s/plain.sh`;
+  const n = nodes[0];
+  const nodeUrl = cfg.logs[0].url;
+  const ask = (pow: unknown) => fetch(`${nodeUrl}/v1/witness`, { method: "POST", body: JSON.stringify({ url, pow }) }).then(async (r) => ({ status: r.status, j: await r.json() as { error?: string } }));
+  // the node says what it asks for
+  const info = await (await fetch(`${nodeUrl}/v1/info`)).json() as { witnessPowBits: number };
+  assert.equal(info.witnessPowBits, 4);
+  const none = await ask(undefined);
+  assert.equal(none.status, 400);
+  assert.match(none.j.error ?? "", /needs proof of work/);
+  // work done for another node does not count here
+  const t = Date.now();
+  const other = solveWitness(nodes[1].key.pub, url, undefined, 12, t);
+  assert.ok(!witnessPowOk(n.key.pub, url, undefined, other, 12, t));
+  // nor for another url, nor two minutes later
+  const mine = solveWitness(n.key.pub, url, undefined, 12, t);
+  assert.ok(witnessPowOk(n.key.pub, url, undefined, mine, 12, t));
+  assert.ok(witnessPowOk(n.key.pub, url, undefined, mine, 12, t + 60_000));
+  assert.ok(!witnessPowOk(n.key.pub, url + "?x", undefined, mine, 12, t));
+  assert.ok(!witnessPowOk(n.key.pub, url, undefined, mine, 12, t + 120_000));
+  assert.equal((await ask(solveWitness(n.key.pub, url, undefined, 4, Date.now()))).status, 200);
+});
+
+test("shared refusals: enough peers finding no endorsement spare the site a fetch; one peer is not enough", async () => {
+  const peers = [generateKey(), generateKey(), generateKey()];
+  const n = new LogNode(path.join(tmp, "refusals"), peers.map((k, i) => ({ url: `http://127.0.0.1:1/${i}`, key: k.pub })), { allowPrivate: true, jitterMs: 0 });
+  const url = `${site}/s/unendorsed.sh`;
+  const note = (k: { pub: string; priv: string }, time = n.now(), u = url) => {
+    const body = { kind: "unendorsed" as const, url: u, page: "", signer: k.pub, time };
+    return { body, sig: sign("sigcurl-unendorsed-v1", body, k.priv) };
+  };
+  // not from a peer, forged, or stale: refused
+  assert.throws(() => n.acceptUnendorsed(note(generateKey())), /not from a peer/);
+  assert.throws(() => n.acceptUnendorsed({ ...note(peers[0]), sig: note(peers[1]).sig }), /bad signature/);
+  assert.throws(() => n.acceptUnendorsed(note(peers[0], n.now() - 10 * 60_000)), /too old/);
+  // one peer (of three: k = max(2, 1) = 2) does not stop this node from checking
+  n.acceptUnendorsed(note(peers[0]));
+  assert.equal(n.peersRefused(url, undefined), 0);
+  n.acceptUnendorsed(note(peers[1]));
+  assert.equal(n.peersRefused(url, undefined), 2);
+  // the node then refuses without asking the site
+  const before = hits.get("unendorsed")?.node ?? 0;
+  await assert.rejects(n.witness(url), /2 peer nodes checked/);
+  assert.equal(hits.get("unendorsed")?.node ?? 0, before);
+  // another page is another question
+  assert.equal(n.peersRefused(url, `${site}/docs`), 0);
+});
+
+test("a node that finds no endorsement tells its peers", async () => {
+  const url = `${site}/s/unendorsed.sh?shared`;
+  await assert.rejects(nodes[0].witness(url), /does not tell users/);
+  // the note travels over HTTP to both peers
+  for (let i = 0; i < 50 && !nodes[1].refusedBy.has(url + " "); i++) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(nodes[1].refusedBy.get(url + " ")?.has(nodes[0].key.pub));
+  assert.ok(nodes[2].refusedBy.get(url + " ")?.has(nodes[0].key.pub));
 });

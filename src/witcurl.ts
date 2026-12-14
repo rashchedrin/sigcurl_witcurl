@@ -19,6 +19,7 @@ import { entryBytes, sigOk, type Envelope, type WitnessBody } from "./events.ts"
 import * as M from "./merkle.ts";
 import { guardedGet, WINDOW_MS } from "./witness.ts";
 import { moderation, type Mark } from "./moderation.ts";
+import { solveWitness } from "./pow.ts";
 
 export type Witness = { node: string; w: Envelope; content: string };
 
@@ -68,7 +69,11 @@ export async function witcurl(home: Home, url: string, opts: WitcurlOpts = {}): 
   const failed: { node: string; why: string }[] = [];
   await Promise.all(cfg.logs.map(async (l) => {
     try {
-      const { witness: w } = await post<{ witness: Envelope }>(`${l.url}/v1/witness`, { url, page: opts.page });
+      // proof of work, if the node asks for it (older nodes do not)
+      const info = await nodeFetch(`${l.url}/v1/info`, { signal: AbortSignal.timeout(15_000) }).then(async (r) => JSON.parse((await readCapped(r, 1 << 16)).toString()) as { witnessPowBits?: number }).catch(() => ({} as { witnessPowBits?: number }));
+      const bits = Math.min(info.witnessPowBits ?? 0, 28);
+      const pow = bits > 0 ? solveWitness(l.key, url, opts.page, bits, Date.now()) : undefined;
+      const { witness: w } = await post<{ witness: Envelope }>(`${l.url}/v1/witness`, { url, page: opts.page, pow });
       const b = w.body as WitnessBody;
       if (b.kind !== "witness" || b.url !== url || b.signer !== l.key || !sigOk(w)) return void notes.push(`${l.url}: bad witness`);
       if (Math.abs(now - b.time) > 2 * WINDOW_MS + 60_000) return void notes.push(`${l.url}: stale witness`);

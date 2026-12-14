@@ -278,6 +278,18 @@ moderator's whole track record is public.
   hour from each node, through any number of names.
 - Scripts are capped at 5 MB, with 15 s timeouts. An endorsement page is read
   only up to its first 256 KB; the rest is never downloaded.
+- A witness request costs the client proof of work (16 bits by default,
+  `--witness-pow-bits`, shown in `/v1/info`), bound to the node's key, the
+  URL, the page and the minute. Work done for one node is no use on another,
+  so making N nodes fetch costs N times the work: the network does not
+  multiply what one client can do for free. (Older nodes ask for none; the
+  client then sends none.)
+- Shared refusals: a node that finds no endorsement signs a note and sends
+  it to its peers, in memory only, never logged. A node holding such notes
+  from at least max(2, a third of its peers) for the same URL and page, from
+  the last 10 minutes, refuses without asking the site. So a site that does
+  not endorse a URL is asked by a few nodes, not by all of them, and one
+  lying peer cannot stop another node from witnessing.
 - Nodes never fetch private, loopback or link-local addresses. The check
   runs on every DNS answer at connect time and on every redirect, so DNS
   rebinding can't get around it. (`--allow-private-targets 1` turns this off,
@@ -320,7 +332,7 @@ free-for-all. The limits are defaults; `sigcurl node` takes flags for them.
 | Spam identities, verdicts and ratings (Sybil) | Proof of work: 20 bits, about a second of CPU, for every new publisher, verdict and rating. Reputation counts only ratings from moderators you already trust, so a crowd of fake raters adds nothing. |
 | Flooding a node | Per client address, per minute: 1200 reads, 60 writes, 20 witness requests, 512 MB of blobs. Header and request timeouts, a connection cap, and size checks before a body is read. Merkle proofs use cached subtrees, so a request costs O(log² n) hashes, not a rehash of the log. |
 | Replaying tree heads to make a node hammer its peers | Each pair of heads is compared once. |
-| Using our nodes to DDoS someone else (witcurl) | A node fetches only URLs the same host tells users to pipe into a shell. Limits: once a minute per URL; per hour, 30 per host, 60 per registrable domain, 30 per address connected to (so many names for one victim share a budget), 600 per node; 8 at a time. Endorsement pages are read up to 256 KB. A script may redirect to another host, such as GitHub Releases, but each host it lands on is charged from its own budget; endorsement pages must stay on their host. A host that did not endorse a URL is not asked again for 10 minutes, and its endorsement page is fetched at most once per 5 minutes. Private, loopback and link-local addresses are refused at every DNS answer and redirect. |
+| Using our nodes to DDoS someone else (witcurl) | A node fetches only URLs the same host tells users to pipe into a shell. Limits: once a minute per URL; per hour, 30 per host, 60 per registrable domain, 30 per address connected to (so many names for one victim share a budget), 600 per node; 8 at a time. Endorsement pages are read up to 256 KB. Each witness request costs the client proof of work bound to that node, so asking N nodes costs N times the work. Nodes share refusals with their peers (in memory, signed), so an unendorsed URL is checked by a few nodes, not all. A script may redirect to another host, such as GitHub Releases, but each host it lands on is charged from its own budget; endorsement pages must stay on their host. A host that did not endorse a URL is not asked again for 10 minutes, and its endorsement page is fetched at most once per 5 minutes. Private, loopback and link-local addresses are refused at every DNS answer and redirect. |
 | A hostile log or mirror sending endless data | The client reads at most 64 MB of JSON, and at most the event's declared size for a blob. |
 | A script that fetches itself forever | Nested calls carry `SIGCURL_CHAIN`, the hashes of the scripts running above them. A script already in its own chain is a loop and is refused. There is no depth limit. |
 | A moderator's mistake | Moderators can change a verdict. Only their latest one counts; earlier ones stay in the log as history. On a tie, malicious wins. |

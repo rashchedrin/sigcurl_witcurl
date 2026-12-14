@@ -40,3 +40,32 @@ export function needsPow(e: Envelope): boolean {
   const b = e.body;
   return (b.kind === "key" && b.op === "genesis") || b.kind === "verdict" || b.kind === "rating";
 }
+
+// Proof of work for a witness request. One request makes a node fetch from
+// someone else's site, so it is paid for per node: the work is bound to the
+// node's key, the url, the page and the minute, and cannot be reused on
+// another node or later. Asking N nodes costs N times the work.
+export const DEFAULT_WITNESS_POW_BITS = 16;
+export type WitnessPow = { minute: number; nonce: string };
+
+function witnessWork(node: string, url: string, page: string | undefined, minute: number, nonce: string): Buffer {
+  return sha256(`sigcurl-witness-pow-v1\n${node}\n${url}\n${page ?? ""}\n${minute}\n${nonce}`);
+}
+
+// the current minute or the one before, so a request made at :59 still counts
+export function witnessPowOk(node: string, url: string, page: string | undefined, pow: unknown, bits: number, now: number): boolean {
+  if (bits <= 0) return true;
+  const p = pow as WitnessPow | undefined;
+  if (!p || typeof p !== "object" || typeof p.nonce !== "string" || p.nonce.length > 64 || !Number.isInteger(p.minute)) return false;
+  const m = Math.floor(now / 60_000);
+  if (p.minute !== m && p.minute !== m - 1) return false;
+  return zeroBits(witnessWork(node, url, page, p.minute, p.nonce)) >= bits;
+}
+
+export function solveWitness(node: string, url: string, page: string | undefined, bits: number, now: number): WitnessPow {
+  const minute = Math.floor(now / 60_000);
+  for (let i = 0; ; i++) {
+    const nonce = i.toString(16);
+    if (zeroBits(witnessWork(node, url, page, minute, nonce)) >= bits) return { minute, nonce };
+  }
+}

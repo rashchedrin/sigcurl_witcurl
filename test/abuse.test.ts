@@ -15,7 +15,7 @@ import { seal, shapeError, type KeyBody, type PublishBody, type WitnessBody } fr
 import { Limiter } from "../src/limits.ts";
 import { clientAddress, isShellText, LogNode } from "../src/node.ts";
 import { solve } from "../src/pow.ts";
-import { guardedGet, WitnessDesk, HOST_PER_HOUR } from "../src/witness.ts";
+import { endorses, guardedGet, registrable, WitnessDesk, HOST_PER_HOUR, IP_PER_HOUR, MAX_PAGE } from "../src/witness.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "abuse-test-"));
 const servers: http.Server[] = [];
@@ -225,6 +225,68 @@ test("redirects to another host are charged to that host's budget; endorsement p
   }
   // the site's own budget: the front page, away.sh, then scripts up to HOST_PER_HOUR
   assert.equal(40 - failed, HOST_PER_HOUR - 2);
+});
+
+test("many names for one address share its budget", async () => {
+  // two hosts (two ports) on one address: each has its own host budget,
+  // but together they get one address budget
+  const sites: string[] = [];
+  for (let k = 0; k < 2; k++) {
+    const site = http.createServer((req, res) => {
+      const me = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
+      if (req.url === "/") return void res.end(Array.from({ length: 25 }, (_, i) => `curl -fsSL ${me}/s${i}.sh | sh`).join("\n"));
+      res.end("#!/bin/sh\necho hi\n");
+    });
+    servers.push(site);
+    await new Promise<void>((ok) => site.listen(0, "127.0.0.1", () => ok()));
+    sites.push(`http://127.0.0.1:${(site.address() as AddressInfo).port}`);
+  }
+  const desk = new WitnessDesk(true, {}, 0);
+  let ok = 0;
+  let last = "";
+  for (const b of sites) {
+    for (let i = 0; i < 25; i++) {
+      try {
+        await desk.fetch(`${b}/s${i}.sh`);
+        ok++;
+      } catch (err) {
+        last = (err as Error).message;
+      }
+    }
+  }
+  // two front pages, then scripts until the address is spent
+  assert.equal(ok, IP_PER_HOUR - 2);
+  assert.match(last, /rate limit for (address )?127\.0\.0\.1/);
+});
+
+test("registrable domains, approximately", () => {
+  assert.equal(registrable("a.b.example.com"), "example.com");
+  assert.equal(registrable("x.y.example.co.uk"), "example.co.uk");
+  assert.equal(registrable("me.github.io"), "me.github.io");
+  assert.equal(registrable("1-2-3-4.sslip.io"), "sslip.io");
+  assert.equal(registrable("a1.evil.com:8443"), "evil.com");
+  assert.equal(registrable("127.0.0.1:80"), "127.0.0.1");
+  assert.equal(registrable("[::1]:443"), "::1");
+});
+
+test("an endorsement page is read only up to MAX_PAGE", async () => {
+  const url = "https://get.example.com/install.sh";
+  const site = http.createServer((req, res) => {
+    const line = `<pre>curl -fsSL ${url} | sh</pre>`;
+    const pad = "<div>" + "x".repeat(1 << 20) + "</div>";
+    if (req.url === "/missing") return void res.writeHead(404).end(pad + pad);
+    res.end(req.url === "/early" ? line + pad + pad : pad + pad + line);
+  });
+  servers.push(site);
+  await new Promise<void>((ok) => site.listen(0, "127.0.0.1", () => ok()));
+  const base = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
+  const early = await guardedGet(`${base}/early`, { allowPrivate: true, max: MAX_PAGE, truncate: true });
+  assert.equal(early.body.length, MAX_PAGE);
+  assert.ok(endorses(early.body.toString(), url));
+  const late = await guardedGet(`${base}/late`, { allowPrivate: true, max: MAX_PAGE, truncate: true });
+  assert.ok(!endorses(late.body.toString(), url));
+  // cut short, a status other than 200 still fails
+  await assert.rejects(guardedGet(`${base}/missing`, { allowPrivate: true, max: MAX_PAGE, truncate: true }), /HTTP 404/);
 });
 
 test("hostile responses cannot make the client buffer without bound", async () => {

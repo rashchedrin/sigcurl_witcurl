@@ -5,7 +5,10 @@
 //    the user names (same host) or the site's front page must mention the
 //    URL next to `| sh` or `| bash`. witcurl is not a free fetch-anything proxy.
 //  - Each URL is fetched at most once per window per node, however many
-//    clients ask; each host at most HOST_PER_HOUR times an hour.
+//    clients ask; each host at most HOST_PER_HOUR times an hour, each
+//    registrable domain DOMAIN_PER_HOUR, and each address the node connects
+//    to IP_PER_HOUR, so many names pointed at one victim (wildcard DNS,
+//    sslip.io) share one budget.
 //  - A script may redirect to another host (installers often point at
 //    GitHub Releases or a CDN), but each host it lands on is charged from
 //    its own hourly budget, so an endorsed page cannot aim the network at
@@ -14,7 +17,8 @@
 //  - The whole node fetches at most GLOBAL_PER_HOUR scripts an hour and
 //    MAX_INFLIGHT at a time; a host that does not endorse a URL is not
 //    asked again for ten minutes.
-//  - Size and time are capped.
+//  - Size and time are capped; an endorsement page is read only up to
+//    MAX_PAGE and the rest is never downloaded.
 
 import { spawn } from "node:child_process";
 import * as dns from "node:dns";
@@ -23,9 +27,11 @@ import * as net from "node:net";
 import { Limiter } from "./limits.ts";
 
 export const MAX_SCRIPT = 5 * 1024 * 1024;
-export const MAX_PAGE = 2 * 1024 * 1024;
+export const MAX_PAGE = 256 * 1024;
 export const WINDOW_MS = 60_000;
 export const HOST_PER_HOUR = 30;
+export const DOMAIN_PER_HOUR = 60;
+export const IP_PER_HOUR = 30;
 export const ENDORSE_TTL_MS = 24 * 3600_000;
 export const NEGATIVE_TTL_MS = 10 * 60_000;
 export const PAGE_TTL_MS = 5 * 60_000;
@@ -47,7 +53,22 @@ export const CURL = process.env.SIGCURL_CURL || "curl";
 // iface: the local address to fetch from (curl --interface)
 // proxy: fetch through this proxy (curl --proxy), e.g. socks5h://127.0.0.1:9050 for Tor
 // proxyEnv: honour the user's http(s)_proxy / all_proxy, as curl itself would
-export type FetchOpts = { allowPrivate?: boolean; max?: number; sameHost?: boolean; onHop?: (host: string) => void; iface?: string; proxy?: string; proxyEnv?: boolean };
+// onAddr: called with the address each request connects to, before it is
+// made (not through a proxy, which resolves the name itself)
+// truncate: past max, keep the first max bytes and stop reading, instead of failing
+export type FetchOpts = { allowPrivate?: boolean; max?: number; sameHost?: boolean; onHop?: (host: string) => void; onAddr?: (addr: string) => void; truncate?: boolean; iface?: string; proxy?: string; proxyEnv?: boolean };
+
+// the registrable domain of a host, approximately: the last two labels, or
+// three under a few well-known multi-label suffixes. Without the full Public
+// Suffix List some sites share a budget they should not (and the reverse),
+// which only moves where a limit bites; the per-address budget is the bound.
+const SUFFIXES = new Set(["co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "co.jp", "ne.jp", "or.jp", "com.br", "com.cn", "co.in", "co.nz", "co.za", "com.tr", "com.mx", "github.io", "gitlab.io", "pages.dev", "vercel.app", "netlify.app", "herokuapp.com"]);
+export function registrable(host: string): string {
+  const h = host.replace(/:\d+$/, "").replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
+  if (net.isIP(h)) return h;
+  const l = h.split(".");
+  return l.slice(SUFFIXES.has(l.slice(-2).join(".")) ? -3 : -2).join(".");
+}
 
 export function isPrivate(ip: string): boolean {
   if (net.isIPv4(ip)) {
@@ -100,10 +121,11 @@ const MARK = "@@sigcurl-status ";
 
 async function get1(u: URL, o: FetchOpts): Promise<{ status: number; location?: string; body: Buffer }> {
   const max = o.max ?? MAX_SCRIPT;
-  const args = ["-q", "--silent", "--show-error", "--globoff", "--proto", o.allowPrivate ? "=http,https" : "=https", "--max-redirs", "0", "--max-time", "15", "--max-filesize", String(max), "--output", "-", "--write-out", `%{stderr}\n${MARK}%{http_code} %{redirect_url}\n`];
+  const args = ["-q", "--silent", "--show-error", "--globoff", "--proto", o.allowPrivate ? "=http,https" : "=https", "--max-redirs", "0", "--max-time", "15", ...(o.truncate ? ["--include"] : ["--max-filesize", String(max)]), "--output", "-", "--write-out", `%{stderr}\n${MARK}%{http_code} %{redirect_url}\n`];
   // through a proxy (Tor) the proxy resolves the name; otherwise pin the checked address
   if (!o.proxy) {
     const ip = await pinAddress(u.hostname, o.allowPrivate ?? false);
+    o.onAddr?.((ip ?? u.hostname).replace(/^\[|\]$/g, ""));
     if (ip) args.push("--resolve", `${u.hostname}:${u.port || (u.protocol === "https:" ? 443 : 80)}:${ip}`);
   } else args.push("--proxy", o.proxy);
   if (o.iface) args.push("--interface", o.iface);
@@ -113,16 +135,23 @@ async function get1(u: URL, o: FetchOpts): Promise<{ status: number; location?: 
   if (o.proxyEnv) for (const k of ["http_proxy", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"]) if (process.env[k]) env[k] = process.env[k]!;
   return new Promise((ok, fail) => {
     const p = spawn(CURL, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+    // truncate: the headers come first in the output (--include), then up to max of body
+    const cap = o.truncate ? max + 64 * 1024 : max;
     const parts: Buffer[] = [];
     let n = 0;
     let err = "";
     let tooBig = false;
+    let cut = false;
     p.stdout.on("data", (c: Buffer) => {
-      n += c.length;
-      if (n > max) {
-        tooBig = true;
+      if (tooBig || cut) return;
+      if (n + c.length > cap) {
+        if (o.truncate) {
+          parts.push(c.subarray(0, cap - n));
+          cut = true;
+        } else tooBig = true;
         p.kill("SIGKILL");
       } else parts.push(c);
+      n += c.length;
     });
     p.stderr.on("data", (c: Buffer) => {
       if (err.length < 64 * 1024) err += c.toString("utf8");
@@ -132,6 +161,23 @@ async function get1(u: URL, o: FetchOpts): Promise<{ status: number; location?: 
       if (tooBig) return fail(new Error("response too large"));
       const line = err.split("\n").find((l) => l.startsWith(MARK));
       const msg = err.split("\n").filter((l) => l && !l.startsWith(MARK)).join("; ");
+      if (o.truncate) {
+        // split off the header blocks (a 1xx may precede the real one)
+        let out = Buffer.concat(parts);
+        let status = "";
+        let location: string | undefined;
+        while (out.subarray(0, 5).toString() === "HTTP/") {
+          const end = out.indexOf("\r\n\r\n");
+          if (end < 0) return fail(new Error(`${u.href}: headers too large`));
+          const head = out.subarray(0, end).toString("latin1");
+          status = head.match(/^HTTP\/[\d.]+ (\d{3})/)?.[1] ?? "";
+          location = head.match(/^location:\s*(.+)$/im)?.[1].trim();
+          out = out.subarray(end + 4);
+        }
+        if (!cut && code !== 0) return fail(new Error(msg || `curl exited with ${code}`));
+        if (!status) return fail(new Error(`${u.href}: no HTTP status`));
+        return ok({ status: Number(status), location: location && new URL(location, u).href, body: out.subarray(0, max) });
+      }
       if (code === 63) return fail(new Error("response too large"));
       if (code !== 0 || !line) return fail(new Error(msg || `curl exited with ${code}`));
       const [status, ...loc] = line.slice(MARK.length).split(" ");
@@ -185,7 +231,7 @@ export class WitnessDesk {
       let text = this.pages.get(p);
       if (!text || this.now() - text.at > PAGE_TTL_MS) {
         this.hit(u.host);
-        const { body } = await guardedGet(p, { ...this.fetchOpts, allowPrivate: this.allowPrivate, max: MAX_PAGE, sameHost: true });
+        const { body } = await guardedGet(p, { ...this.fetchOpts, allowPrivate: this.allowPrivate, max: MAX_PAGE, truncate: true, sameHost: true, onAddr: (a) => this.hitAddr(a) });
         text = { body: body.toString("utf8"), at: this.now() };
         this.pages.set(p, text);
         if (this.pages.size > 10_000) this.pages.clear();
@@ -204,7 +250,16 @@ export class WitnessDesk {
   private hit(host: string): void {
     this.limiter.now = this.now;
     if (!this.limiter.take(`host:${host}`, { budget: HOST_PER_HOUR, windowMs: 3600_000 })) throw new Error(`rate limit for ${host}`);
+    const dom = registrable(host);
+    if (!this.limiter.take(`dom:${dom}`, { budget: DOMAIN_PER_HOUR, windowMs: 3600_000 })) throw new Error(`rate limit for ${dom}`);
     if (!this.limiter.take("global", { budget: GLOBAL_PER_HOUR, windowMs: 3600_000 })) throw new Error("this node's hourly fetch budget is spent");
+  }
+
+  // the address a request is about to connect to: however many names lead
+  // there, it is one victim
+  private hitAddr(addr: string): void {
+    this.limiter.now = this.now;
+    if (!this.limiter.take(`ip:${addr}`, { budget: IP_PER_HOUR, windowMs: 3600_000 })) throw new Error(`rate limit for address ${addr}`);
   }
 
   // the bytes at url, fetched at most once per window by this node
@@ -223,7 +278,7 @@ export class WitnessDesk {
         if (this.jitterMs > 0) await new Promise((r) => setTimeout(r, Math.random() * this.jitterMs));
         // installers often redirect to a release host (GitHub, a CDN): allowed,
         // but every host on the way pays from its own hourly budget
-        const { body } = await guardedGet(url, { ...this.fetchOpts, allowPrivate: this.allowPrivate, onHop: (h) => this.hit(h) });
+        const { body } = await guardedGet(url, { ...this.fetchOpts, allowPrivate: this.allowPrivate, onHop: (h) => this.hit(h), onAddr: (a) => this.hitAddr(a) });
         return { body, at: this.now() };
       } finally {
         this.inflight--;

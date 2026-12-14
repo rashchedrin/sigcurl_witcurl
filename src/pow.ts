@@ -46,6 +46,10 @@ export function needsPow(e: Envelope): boolean {
 // node's key, the url and the minute, and cannot be reused on
 // another node or later. Asking N nodes costs N times the work.
 export const DEFAULT_WITNESS_POW_BITS = 16;
+// the witness protocol: nodes say it in /v1/info, so a client and a node
+// that differ find out before any work is wasted (1: the work also bound an
+// endorsement page, and the log held the url; 2: no page, url hashed)
+export const WITNESS_PROTOCOL = 2;
 export type WitnessPow = { minute: number; nonce: string };
 
 function witnessWork(node: string, url: string, minute: number, nonce: string): Buffer {

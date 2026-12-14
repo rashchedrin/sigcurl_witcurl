@@ -35,7 +35,7 @@ import * as Core from "./core.ts";
 import { entryBytes, entryHash, normUrl, replayKeys, seal, shapeError, signSTH, sigOk, sthOk, unwitnessable, urlHash, witnessKey, type Envelope, type PublishBody, type STH, type TakedownBody, type WitnessBody } from "./events.ts";
 import { readCapped } from "./client.ts";
 import { Limiter, type Limit } from "./limits.ts";
-import { DEFAULT_POW_BITS, DEFAULT_WITNESS_POW_BITS, needsPow, powOk, witnessPowOk } from "./pow.ts";
+import { DEFAULT_POW_BITS, DEFAULT_WITNESS_POW_BITS, needsPow, powOk, WITNESS_PROTOCOL, witnessPowOk } from "./pow.ts";
 import { JITTER_MS, WitnessDesk } from "./witness.ts";
 import * as M from "./merkle.ts";
 
@@ -514,7 +514,7 @@ export class LogNode {
     const write = req.method !== "GET";
     this.limit(req, write ? "write" : "read", write ? WRITES : READS);
     if (req.method === "GET" && p === "/v1/sth") return send(res, 200, this.sth());
-    if (req.method === "GET" && p === "/v1/info") return send(res, 200, { log: this.id, key: this.key.pub, peers: this.peers, powBits: this.opts.powBits, witnessPowBits: this.opts.witnessPowBits });
+    if (req.method === "GET" && p === "/v1/info") return send(res, 200, { log: this.id, key: this.key.pub, peers: this.peers, powBits: this.opts.powBits, witnessPowBits: this.opts.witnessPowBits, witnessProtocol: WITNESS_PROTOCOL });
     if (req.method === "GET" && p === "/v1/entries") {
       const start = q("start");
       const end = Math.min(q("end"), this.entries.length, start + 1000);

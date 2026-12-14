@@ -19,7 +19,7 @@ import { entryBytes, normUrl, sigOk, unwitnessable, urlHash, witnessKey, witness
 import * as M from "./merkle.ts";
 import { guardedGet, MAX_PAGE, pipedUrls, WINDOW_MS } from "./witness.ts";
 import { moderation, type Mark } from "./moderation.ts";
-import { solveWitness } from "./pow.ts";
+import { solveWitness, WITNESS_PROTOCOL } from "./pow.ts";
 
 export type Witness = { node: string; w: Envelope; content: string };
 
@@ -101,7 +101,11 @@ export async function witcurl(home: Home, url: string, opts: WitcurlOpts = {}): 
   await Promise.all(cfg.logs.map(async (l) => {
     try {
       // proof of work, if the node asks for it (older nodes do not)
-      const info = await nodeFetch(`${l.url}/v1/info`, { signal: AbortSignal.timeout(15_000) }).then(async (r) => JSON.parse((await readCapped(r, 1 << 16)).toString()) as { witnessPowBits?: number }).catch(() => ({} as { witnessPowBits?: number }));
+      type Info = { witnessPowBits?: number; witnessProtocol?: number };
+      const info = await nodeFetch(`${l.url}/v1/info`, { signal: AbortSignal.timeout(15_000) }).then(async (r) => JSON.parse((await readCapped(r, 1 << 16)).toString()) as Info).catch(() => ({} as Info));
+      // a node that asks for work but names no protocol runs protocol 1
+      const proto = info.witnessProtocol ?? (info.witnessPowBits ? 1 : undefined);
+      if (proto !== undefined && proto !== WITNESS_PROTOCOL) throw new Error(`version mismatch: this node speaks witness protocol ${proto}, this client ${WITNESS_PROTOCOL}`);
       const bits = Math.min(info.witnessPowBits ?? 0, 28);
       const pow = bits > 0 ? solveWitness(l.key, url, bits, Date.now()) : undefined;
       const { witness: w } = await post<{ witness: Envelope }>(`${l.url}/v1/witness`, { url, pow });
@@ -185,12 +189,12 @@ export function whyRefused(code: number, url: string, quorum: number, got: numbe
   const out = [code === 2 ? `needs ${quorum} witness(es), got ${got} from ${total} log node(s)` : `needs ${quorum} provably logged witness(es), got ${logged}`];
   const groups = new Map<string, number>();
   for (const f of failed) {
-    const kind = /does not tell users|own host|own site/.test(f.why) ? "old" : /denylist/.test(f.why) ? "deny" : /rate limit|budget|busy/.test(f.why) ? "busy" : /HTTP \d|redirect|too large|curl/.test(f.why) ? "site" : "reach";
+    const kind = /version mismatch|needs proof of work|does not tell users|own host|own site/.test(f.why) ? "old" : /denylist/.test(f.why) ? "deny" : /rate limit|budget|busy/.test(f.why) ? "busy" : /HTTP \d|redirect|too large|curl/.test(f.why) ? "site" : "reach";
     groups.set(kind, (groups.get(kind) ?? 0) + 1);
   }
   const n = (k: string) => (groups.get(k) === total ? (total === 1 ? "the log node" : `all ${total} log nodes`) : `${groups.get(k)} of ${total} log nodes`);
   const u = new URL(url);
-  if (groups.has("old")) out.push(`why: ${n("old")} run an older version that only fetches what the site tells people to pipe into a shell, and writes the URL into its public log. try: ask the operators to update.`);
+  if (groups.has("old")) out.push(`why: ${n("old")} run a different version of the witness protocol than this client, so they cannot work together. try: update both to the same version (the operators redeploy the nodes; you update the client, e.g. git pull).`);
   if (groups.has("deny")) out.push(`why: ${n("deny")} keep this URL on a denylist: an operator blocked it.`);
   if (groups.has("busy")) out.push(`why: ${n("busy")} hit a rate limit or are busy. try: again in a few minutes.`);
   if (groups.has("site")) out.push(`why: ${n("site")} could not fetch it from ${u.host} (see the notes above).`);

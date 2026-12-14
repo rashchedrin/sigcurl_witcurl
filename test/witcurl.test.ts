@@ -441,3 +441,27 @@ test("history of a url, of a domain, and from an address, out of the verified lo
   assert.ok(!recent.histories.some((h) => h.runs.some((x) => x.content === sha256hex(EVIL))));
 });
 
+
+test("client and node versions: a mismatch is found before any work, and said plainly", async () => {
+  // a node of the previous protocol: asks for work, names no protocol
+  const old = http.createServer((req, res) => {
+    if (req.url === "/v1/info") return void res.end(JSON.stringify({ log: "x", key: "y", peers: [], powBits: 20, witnessPowBits: 16 }));
+    res.writeHead(400).end(JSON.stringify({ error: "needs proof of work (16 bits, see /v1/info witnessPowBits)" }));
+  });
+  servers.push(old);
+  await new Promise<void>((ok) => old.listen(0, "127.0.0.1", () => ok()));
+  const oldUrl = `http://127.0.0.1:${(old.address() as AddressInfo).port}`;
+  const h = home({ logs: [{ url: oldUrl, key: "a".repeat(64) }, ...cfg.logs.slice(0, 1)], quorum: 2 });
+  const r = await witcurl(h, `${site}/s/plain.sh`);
+  assert.match(r.notes.join("\n"), /version mismatch: this node speaks witness protocol 1, this client 2/);
+  assert.match(r.why.join("\n"), /1 of 2 log nodes run a different version of the witness protocol/);
+  // the nodes here say which protocol they speak
+  const info = await (await fetch(`${cfg.logs[0].url}/v1/info`)).json() as { witnessProtocol: number };
+  assert.equal(info.witnessProtocol, 2);
+});
+
+test("URL forms: a bare host and the same with a slash are one URL to client, node and proof of work", async () => {
+  const r = await witcurl(home(), site); // no trailing slash
+  assert.equal(r.verdict.run, true, r.notes.join("\n"));
+  assert.equal((r.witnesses[0].w.body as WitnessBody).url_hash, urlHash(`${site}/`));
+});

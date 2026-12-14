@@ -4,13 +4,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
+import { urlHash } from "../src/events.ts";
 import { findAlarms, filterAlarms, runsOf, type Seen } from "../src/alarms.ts";
 
 const H = 3600_000;
 const M = 60_000;
 const NOW = 100 * H;
 const [A, B, C] = ["a".repeat(64), "b".repeat(64), "c".repeat(64)];
-const seen = (url: string, rows: [string, number, string, string?][]): Seen[] => rows.map(([content, ago, node, ip]) => ({ url, content, time: NOW - ago, node, ip }));
+const seen = (url: string, rows: [string, number, string, string?][]): Seen[] => rows.map(([content, ago, node, ip]) => ({ key: urlHash(url), origin: new URL(url).origin, url, content, time: NOW - ago, node, ip }));
 const kinds = (xs: { kind: string }[]) => xs.map((x) => x.kind).sort();
 
 test("an update is not an alarm; a rollout is not either", () => {

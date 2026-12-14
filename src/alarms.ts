@@ -13,7 +13,8 @@
 //   ROLLOUT      old and new mixed while settling, as CDNs do (info, --all)
 
 import { gossip, syncLog, type Home, type View } from "./client.ts";
-import { sigOk, type TakedownBody, type VerdictBody, type WitnessBody } from "./events.ts";
+import { normUrl, sigOk, urlHash, witnessKey, witnessOrigin, type TakedownBody, type VerdictBody, type WitnessBody } from "./events.ts";
+import { hashedUrl, knownUrls } from "./witcurl.ts";
 import { moderators } from "./moderation.ts";
 import { registrable } from "./witness.ts";
 
@@ -23,7 +24,8 @@ export const HIGH = new Set<Kind>(["FLASH", "SPLIT", "MALICIOUS", "TAKEDOWN", "E
 export type Alarm = {
   kind: Kind;
   time: number;
-  url?: string;
+  url?: string; // as this client knows it, else the origin and the path's hash
+  key?: string; // the url's hash
   host?: string;
   domain?: string;
   ips: string[];
@@ -32,21 +34,25 @@ export type Alarm = {
   what: string;
 };
 
-export type Seen = { url: string; content: string; time: number; node: string; ip?: string; size?: number };
+// key: the url's hash, as the log holds it; url: for display (the url, if
+// this client knows it, else the origin and the hash)
+export type Seen = { key: string; origin: string; url: string; content: string; time: number; node: string; ip?: string; size?: number };
 export type Judgement = { content: string; time: number; signer: string; note: string; trusted: boolean };
 export type Takedown = { content: string; time: number; signer: string; reason: string };
 
 const mins = (ms: number) => `${Math.max(1, Math.round(ms / 60_000))} min`;
 
 // one url's history, as alarms: each pair of versions, older first
-function urlAlarms(url: string, obs: Seen[], settleMs: number, now: number): Alarm[] {
+function urlAlarms(obs: Seen[], settleMs: number, now: number): Alarm[] {
+  const { url, key } = obs[0];
   const out: Alarm[] = [];
   const v = new Map<string, Seen[]>();
   for (const o of obs) v.set(o.content, [...(v.get(o.content) ?? []), o]);
   const vs = [...v.entries()].map(([content, xs]) => ({ content, xs, first: xs[0].time, last: xs.at(-1)!.time })).sort((a, b) => a.first - b.first);
-  const host = new URL(url).host;
+  const host = new URL(obs[0].origin).host;
   const base = (y: typeof vs[0], x: typeof vs[0]) => ({
     url,
+    key,
     host,
     domain: registrable(host),
     ips: [...new Set([...y.xs, ...x.xs].map((o) => o.ip).filter((i): i is string => !!i))],
@@ -76,17 +82,18 @@ function urlAlarms(url: string, obs: Seen[], settleMs: number, now: number): Ala
 export function findAlarms(seen: Seen[], verdicts: Judgement[], takedowns: Takedown[], problems: string[], settleMs: number, now: number): Alarm[] {
   const out: Alarm[] = [];
   const byUrl = new Map<string, Seen[]>();
-  for (const s of [...seen].sort((a, b) => a.time - b.time)) byUrl.set(s.url, [...(byUrl.get(s.url) ?? []), s]);
-  for (const [url, obs] of byUrl) out.push(...urlAlarms(url, obs, settleMs, now));
+  for (const s of [...seen].sort((a, b) => a.time - b.time)) byUrl.set(s.key, [...(byUrl.get(s.key) ?? []), s]);
+  for (const obs of byUrl.values()) out.push(...urlAlarms(obs, settleMs, now));
   // bytes are tied to domains and addresses through the witnesses of them:
   // one alarm at every url that served them (or one at no url, if none did)
   const where = (content: string) => {
     const xs = seen.filter((s) => s.content === content);
-    const urls = [...new Set(xs.map((s) => s.url))];
-    if (!urls.length) return [{ ips: [] as string[] }];
-    return urls.map((url) => {
-      const host = new URL(url).host;
-      return { url, host, domain: registrable(host), ips: [...new Set(xs.filter((s) => s.url === url).map((s) => s.ip).filter((i): i is string => !!i))] };
+    const keys = [...new Set(xs.map((s) => s.key))];
+    if (!keys.length) return [{ ips: [] as string[] }];
+    return keys.map((key) => {
+      const at = xs.filter((s) => s.key === key);
+      const host = new URL(at[0].origin).host;
+      return { url: at[0].url, key, host, domain: registrable(host), ips: [...new Set(at.map((s) => s.ip).filter((i): i is string => !!i))] };
     });
   };
   for (const v of verdicts) for (const w of where(v.content)) out.push({ kind: "MALICIOUS", time: v.time, ...w, hashes: [v.content], nodes: [v.signer], what: `marked malicious by ${v.trusted ? "a moderator you trust" : "an untrusted moderator"} ${v.signer.slice(0, 16)}${v.note ? ": " + v.note : ""}` });
@@ -105,7 +112,7 @@ export function filterAlarms(xs: Alarm[], f: AlarmFilter): Alarm[] {
     if (!f.all && !HIGH.has(a.kind)) return false;
     if (a.kind === "EQUIVOCATION") return true;
     if (f.since !== undefined && a.time < f.since) return false;
-    if (f.url && a.url !== f.url) return false;
+    if (f.url && a.key !== urlHash(f.url)) return false;
     if (f.ip && !a.ips.includes(f.ip)) return false;
     if (d) {
       const h = a.host?.replace(/:\d+$/, "").toLowerCase();
@@ -120,6 +127,7 @@ async function collect(home: Home, now: number): Promise<{ ok: View[]; notes: st
   const cfg = home.config();
   const keys = cfg.logs.map((l) => l.key);
   const trusted = new Set(Object.keys(moderators(home)));
+  const known = knownUrls(home);
   const views: View[] = await Promise.all(cfg.logs.map((l) => syncLog(home, l, cfg.max_age_s, now)));
   const notes = views.filter((v) => !v.ok).map((v) => `log ${v.conf.url}: ${v.why}`);
   const ok = views.filter((v) => v.ok);
@@ -134,7 +142,8 @@ async function collect(home: Home, now: number): Promise<{ ok: View[]; notes: st
       const b = e.body;
       if (b.kind === "witness" && keys.includes(b.signer)) {
         const w = b as WitnessBody;
-        seen.push({ url: w.url, content: w.content, time: w.time, node: w.signer, ip: w.ip, size: w.size });
+        const key = witnessKey(w);
+        seen.push({ key, origin: witnessOrigin(w), url: w.url ?? known[key] ?? hashedUrl(w), content: w.content, time: w.time, node: w.signer, ip: w.ip, size: w.size });
       } else if (b.kind === "verdict" && (b as VerdictBody).malicious) {
         const x = b as VerdictBody;
         verdicts.push({ content: x.content, time: x.time, signer: x.signer, note: x.note, trusted: trusted.has(x.signer) });
@@ -167,7 +176,7 @@ export async function alarms(home: Home, f: AlarmFilter, now = Date.now()): Prom
 
 // a stretch of time in which every witness of a url saw the same bytes
 export type Run = { content: string; first: number; last: number; witnesses: number; nodes: string[]; ips: string[]; size?: number; flags: string[] };
-export type UrlHistory = { url: string; runs: Run[]; versions: number; witnesses: number; raw: Seen[] };
+export type UrlHistory = { url: string; key: string; runs: Run[]; versions: number; witnesses: number; raw: Seen[] };
 
 // one url's witnesses, oldest first, as runs of the same bytes: A, B, A is
 // three runs, so a swap that came and went is plain to see
@@ -198,15 +207,18 @@ export async function urlHistory(home: Home, target: { url?: string; domain?: st
   for (const v of verdicts) add(v.content, `marked malicious by ${v.trusted ? "a trusted" : "an untrusted"} moderator ${v.signer.slice(0, 8)}`);
   for (const t of takedowns) add(t.content, `taken down by node ${t.signer.slice(0, 8)}`);
   const d = target.domain?.toLowerCase().replace(/\.$/, "");
-  const urls = [...new Set(seen.map((s) => s.url))].filter((u) => {
-    if (target.url) return u === target.url;
-    if (target.ip) return seen.some((s) => s.url === u && s.ip === target.ip);
-    const h = new URL(u).hostname.toLowerCase();
+  const want = target.url ? urlHash(target.url) : undefined;
+  const keys = [...new Set(seen.map((s) => s.key))].filter((k) => {
+    if (want) return k === want;
+    if (target.ip) return seen.some((s) => s.key === k && s.ip === target.ip);
+    const h = new URL(seen.find((s) => s.key === k)!.origin).hostname.toLowerCase();
     return !!d && (h === d || h.endsWith("." + d) || registrable(h) === d);
-  }).sort();
-  const histories = urls.map((url) => {
-    const obs = seen.filter((s) => s.url === url);
-    return { url, runs: runsOf(obs, flags), versions: new Set(obs.map((o) => o.content)).size, witnesses: obs.length, raw: obs };
   });
+  const histories = keys.map((key) => {
+    const obs = seen.filter((s) => s.key === key);
+    // a url named on the command line is known, even if never asked before
+    const url = want === key ? normUrl(target.url!) : obs[0].url;
+    return { url, key, runs: runsOf(obs, flags), versions: new Set(obs.map((o) => o.content)).size, witnesses: obs.length, raw: obs };
+  }).sort((a, b) => a.url.localeCompare(b.url));
   return { histories, notes };
 }

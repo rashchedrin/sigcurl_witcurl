@@ -13,7 +13,6 @@ import { witcurl, mark, moderators, prove, rate, reputation, scriptsOnPage, setM
 import { lintGate, lintMode } from "./lint.ts";
 import { prepare, rewritePath } from "./rewrite.ts";
 import { runSandboxed } from "./sandbox.ts";
-import { registrable } from "./witness.ts";
 
 const HELP = `witcurl: curl | sh, witnessed by the sigcurl log network
 
@@ -21,10 +20,10 @@ const HELP = `witcurl: curl | sh, witnessed by the sigcurl log network
                                        witnessed the same bytes (else nothing)
   witcurl run <url> [--net] [--rw d] [-- args]   the same, run in the sandbox
   witcurl check <url>                    the report only
-      --page <url>       the page that tells you to curl | sh it (same site);
-                         with --page the <url> may be left out: witcurl finds
-                         it on the page (and asks, if there are several and
-                         you are at a terminal)
+      --page <url>       instead of <url>: the install page; witcurl finds
+                         the curl | sh line on it (and asks, if there are
+                         several and you are at a terminal)
+                         URLs with ?query or #fragment are not witnessed
       --min-reputation <n>  also trust moderators your moderators rate >= n
       --lint off|warn|strict  ShellCheck first (default warn; strict refuses
                          errors and warnings). A linter: bugs, not malice.
@@ -108,10 +107,9 @@ function report(r: WitcurlResult): void {
 // names several, ask (only at a terminal: never when the output is piped)
 async function fromPage(page: string, interactive: boolean): Promise<string> {
   const { same, other } = await scriptsOnPage(page);
-  const site = registrable(new URL(page).host);
   if (same.length === 0) {
-    const elsewhere = other.length ? `; it does name scripts on other sites, which it cannot vouch for:\n  ${other.join("\n  ")}` : "";
-    throw new Error(`${page} has no \`curl ... | sh\` line for a script on ${site}${elsewhere}`);
+    const unusable = other.length ? `; the ones it has carry a query string or fragment, which the network does not witness:\n  ${other.join("\n  ")}` : "";
+    throw new Error(`${page} has no \`curl ... | sh\` line witcurl can use${unusable}`);
   }
   if (same.length === 1) {
     console.error(`witcurl: ${page} says: curl ${same[0]} | sh`);
@@ -137,7 +135,7 @@ async function witnessed(home: Home, a: Args, url: string | undefined): Promise<
   if (!url && page) url = await fromPage(page, atTerminal());
   if (!url) throw new Error("witcurl <url>");
   const min = flag(a, "min-reputation");
-  const r = await witcurl(home, url, { page: flag(a, "page"), minReputation: min === undefined ? undefined : Number(min), keep: flag(a, "no-keep") !== "1", acceptFresh: flag(a, "accept-fresh") === "1" });
+  const r = await witcurl(home, url, { minReputation: min === undefined ? undefined : Number(min), keep: flag(a, "no-keep") !== "1", acceptFresh: flag(a, "accept-fresh") === "1" });
   report(r);
   return r;
 }

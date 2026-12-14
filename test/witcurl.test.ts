@@ -14,9 +14,9 @@ import { generateKey, keyId, sha256hex, sign } from "../src/crypto.ts";
 import { Home, quorumOf, type Config } from "../src/client.ts";
 import { witcurl, mark, prove, rate, scriptsOnPage, setModerators } from "../src/witcurl.ts";
 import { LogNode } from "../src/node.ts";
-import { seal, type WitnessBody } from "../src/events.ts";
+import { seal, shapeError, urlHash, type WitnessBody } from "../src/events.ts";
 import { solveWitness, witnessPowOk } from "../src/pow.ts";
-import { endorses, isPrivate, pipedUrls, sameSite } from "../src/witness.ts";
+import { isPrivate, pipedUrls } from "../src/witness.ts";
 import { main } from "../src/witcurl_cli.ts";
 import { alarms, urlHistory } from "../src/alarms.ts";
 
@@ -109,7 +109,7 @@ test("the same bytes for everyone, witnessed and logged everywhere: runs", async
   assert.equal(r.logged, 3);
   // every node logged every node's witness, and kept the bytes
   for (const n of nodes) {
-    assert.equal(n.witnessed.get(`${site}/s/plain.sh`)?.length, 3);
+    assert.equal(n.witnessed.get(urlHash(`${site}/s/plain.sh`))?.length, 3);
     // only the hash and the signed witness: the bytes are neither kept nor served
     assert.ok(!fs.existsSync(path.join(n.dir, "blobs", sha256hex(GOOD))));
     assert.ok(!n.servable(sha256hex(GOOD)));
@@ -138,21 +138,32 @@ test("one node seeing other bytes blocks the run", async () => {
   assert.equal(r.witnesses.filter((w) => w.content === sha256hex(EVIL)).length, 1);
 });
 
-test("nodes refuse URLs the site does not tell people to pipe into a shell", async () => {
-  const r = await witcurl(home(), `${site}/s/unendorsed.sh`);
-  assert.equal(r.verdict.run === false && r.verdict.code, 2);
-  assert.match(r.notes.join("\n"), /does not tell users/);
-  // the refusal says why, and what to try
-  const why = r.why.join("\n");
-  assert.match(why, /needs 2 witness\(es\), got 0 from 3 log node/);
-  assert.match(why, /all 3 log nodes refused to fetch it/);
-  assert.match(why, new RegExp(`${site}/ has no line like`));
-  assert.match(why, /--page/);
-  // naming the page that does recommend it, on the same host, works
-  const r2 = await witcurl(home(), `${site}/s/unendorsed.sh`, { page: `${site}/docs` });
-  assert.equal(r2.verdict.run, true, r2.notes.join("\n"));
-  // a page on another host does not count
-  await assert.rejects(nodes[0].witness(`${site}/s/unendorsed.sh`, "http://localhost:1/docs"), /own site/);
+test("any plain URL is witnessed, page or no page; the public log holds its origin and hash, never the URL", async () => {
+  // no page recommends unendorsed.sh: it is witnessed all the same
+  const url = `${site}/s/unendorsed.sh`;
+  const r = await witcurl(home(), url);
+  assert.equal(r.verdict.run, true, r.notes.join("\n"));
+  const w = r.witnesses[0].w.body as WitnessBody;
+  assert.equal(w.origin, site);
+  assert.equal(w.url_hash, urlHash(url));
+  assert.equal(w.url, undefined);
+  // no log holds the path in clear
+  for (const n of nodes) assert.ok(!fs.readFileSync(path.join(n.dir, "entries.jsonl"), "utf8").includes("/s/unendorsed.sh"));
+  // and the nodes find its witnesses by the url, hashed
+  const j = await (await fetch(`${cfg.logs[0].url}/v1/witnessed?url=${encodeURIComponent(url)}`)).json() as { indices: number[] };
+  assert.ok(j.indices.length > 0);
+});
+
+test("URLs with a query string, a fragment or credentials are not witnessed", async () => {
+  for (const u of [`${site}/s/plain.sh?token=abc`, `${site}/s/plain.sh#x`, `${site}/s/plain.sh?`, site.replace("://", "://me:pw@") + "/s/plain.sh"]) {
+    await assert.rejects(witcurl(home(), u), /not witnessed/);
+    await assert.rejects(nodes[0].witness(u), /not witnessed/);
+  }
+  // a node refuses a witness that carries the url itself
+  const legacy: WitnessBody = { kind: "witness", url: `${site}/s/plain.sh`, content: sha256hex(GOOD), size: 1, signer: nodes[0].key.pub, time: Date.now() };
+  assert.match(nodes[1].check(seal(legacy, nodes[0].key.priv)) ?? "", /origin and hash/);
+  // but such witnesses, already in a log, are still read
+  assert.equal(shapeError(seal(legacy, nodes[0].key.priv)), null);
 });
 
 test("a trusted moderator's flag blocks; an untrusted one's is only shown", async () => {
@@ -197,22 +208,17 @@ test("nodes never fetch private addresses unless told to", async () => {
   assert.ok(keyId(strict.key.pub).length === 64);
 });
 
-test("endorsement detection", () => {
+test("the URLs a page pipes into a shell", () => {
   const u = "https://get.example.com/install.sh";
-  assert.ok(endorses("<pre>curl -fsSL https://get.example.com/install.sh | sh</pre>", u));
-  assert.ok(endorses("curl https://get.example.com/install.sh | sudo bash -s -- --yes", u));
-  assert.ok(endorses("wget -qO- https://get.example.com/install.sh|sh", u));
-  assert.ok(!endorses("download https://get.example.com/install.sh and read it", u));
-  assert.ok(!endorses("curl https://get.example.com/other.sh | sh", u));
+  assert.deepEqual(pipedUrls("<pre>curl -fsSL https://get.example.com/install.sh | sh</pre>"), [u]);
+  assert.deepEqual(pipedUrls("curl https://get.example.com/install.sh | sudo bash -s -- --yes"), [u]);
+  assert.deepEqual(pipedUrls("wget -qO- https://get.example.com/install.sh|sh"), [u]);
+  assert.deepEqual(pipedUrls("download https://get.example.com/install.sh and read it"), []);
   // a minified page is one long line; its code blocks still count
   const pad = "<div>" + "x".repeat(5000) + "</div>";
-  assert.ok(endorses(`${pad}<code data-lang="bash">curl -fsSL https://get.example.com/install.sh | sh</code>${pad}`, u));
-  assert.ok(endorses(`<pre><span>curl</span> -fsSL <span>https://get.example.com/install.sh</span> | sh</pre>`, u));
-  // a bare host, written without its slash (rustup.rs: curl ... https://sh.rustup.rs | sh)
-  assert.ok(endorses("<pre>curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh</pre>", "https://sh.rustup.rs/"));
-  // a URL counts only where it ends
-  assert.ok(!endorses("curl https://get.example.com/install.sh.bak | sh", u));
-  assert.ok(!endorses("curl https://sh.rustup.rs/other.sh | sh", "https://sh.rustup.rs/"));
+  assert.deepEqual(pipedUrls(`${pad}<code data-lang="bash">curl -fsSL https://get.example.com/install.sh | sh</code>${pad}`), [u]);
+  // rustup.rs: a bare host, without its slash
+  assert.deepEqual(pipedUrls("<pre>curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh</pre>"), ["https://sh.rustup.rs/"]);
 });
 
 test("recursive: a nested curl | sh inside a witnessed script goes through witcurl too", async () => {
@@ -280,7 +286,7 @@ function past(url: string, rows: [number, string, number][]): void {
   for (const [i, content, ago] of rows) {
     const n = nodes[i];
     const t = Date.now() - ago * 60_000;
-    const body: WitnessBody = { kind: "witness", url, content, size: 1, signer: n.key.pub, time: t };
+    const body: WitnessBody = { kind: "witness", origin: new URL(url).origin, url_hash: urlHash(url), content, size: 1, signer: n.key.pub, time: t };
     n.now = () => t;
     try {
       n.submit(seal(body, n.key.priv));
@@ -328,7 +334,7 @@ test("updates versus swaps: a version that flashed for a few minutes blocks, and
 
 test("a node cannot backdate a witness: peers refuse it, and one node alone never makes a version settle", async () => {
   const n = nodes[0];
-  const late: WitnessBody = { kind: "witness", url: `${site}/s/upd-e.sh`, content: sha256hex(GOOD), size: 1, signer: n.key.pub, time: Date.now() - 120 * 60_000 };
+  const late: WitnessBody = { kind: "witness", origin: site, url_hash: urlHash(`${site}/s/upd-e.sh`), content: sha256hex(GOOD), size: 1, signer: n.key.pub, time: Date.now() - 120 * 60_000 };
   assert.match(nodes[1].check(seal(late, n.key.priv)) ?? "", /too far from this node's clock/);
   // node 0 lies about its clock and logs, in its own log, that it saw this version two hours ago
   const e = `${site}/s/upd-e.sh`;
@@ -358,50 +364,17 @@ test("a witness request costs proof of work, bound to the node, the url and the 
   assert.match(none.j.error ?? "", /needs proof of work/);
   // work done for another node does not count here
   const t = Date.now();
-  const other = solveWitness(nodes[1].key.pub, url, undefined, 12, t);
-  assert.ok(!witnessPowOk(n.key.pub, url, undefined, other, 12, t));
+  const other = solveWitness(nodes[1].key.pub, url, 12, t);
+  assert.ok(!witnessPowOk(n.key.pub, url, other, 12, t));
   // nor for another url, nor two minutes later
-  const mine = solveWitness(n.key.pub, url, undefined, 12, t);
-  assert.ok(witnessPowOk(n.key.pub, url, undefined, mine, 12, t));
-  assert.ok(witnessPowOk(n.key.pub, url, undefined, mine, 12, t + 60_000));
-  assert.ok(!witnessPowOk(n.key.pub, url + "?x", undefined, mine, 12, t));
-  assert.ok(!witnessPowOk(n.key.pub, url, undefined, mine, 12, t + 120_000));
-  assert.equal((await ask(solveWitness(n.key.pub, url, undefined, 4, Date.now()))).status, 200);
+  const mine = solveWitness(n.key.pub, url, 12, t);
+  assert.ok(witnessPowOk(n.key.pub, url, mine, 12, t));
+  assert.ok(witnessPowOk(n.key.pub, url, mine, 12, t + 60_000));
+  assert.ok(!witnessPowOk(n.key.pub, url + "?x", mine, 12, t));
+  assert.ok(!witnessPowOk(n.key.pub, url, mine, 12, t + 120_000));
+  assert.equal((await ask(solveWitness(n.key.pub, url, 4, Date.now()))).status, 200);
 });
 
-test("shared refusals: enough peers finding no endorsement spare the site a fetch; one peer is not enough", async () => {
-  const peers = [generateKey(), generateKey(), generateKey()];
-  const n = new LogNode(path.join(tmp, "refusals"), peers.map((k, i) => ({ url: `http://127.0.0.1:1/${i}`, key: k.pub })), { allowPrivate: true, jitterMs: 0 });
-  const url = `${site}/s/unendorsed.sh`;
-  const note = (k: { pub: string; priv: string }, time = n.now(), u = url) => {
-    const body = { kind: "unendorsed" as const, url: u, page: "", signer: k.pub, time };
-    return { body, sig: sign("sigcurl-unendorsed-v1", body, k.priv) };
-  };
-  // not from a peer, forged, or stale: refused
-  assert.throws(() => n.acceptUnendorsed(note(generateKey())), /not from a peer/);
-  assert.throws(() => n.acceptUnendorsed({ ...note(peers[0]), sig: note(peers[1]).sig }), /bad signature/);
-  assert.throws(() => n.acceptUnendorsed(note(peers[0], n.now() - 10 * 60_000)), /too old/);
-  // one peer (of three: k = max(2, 1) = 2) does not stop this node from checking
-  n.acceptUnendorsed(note(peers[0]));
-  assert.equal(n.peersRefused(url, undefined), 0);
-  n.acceptUnendorsed(note(peers[1]));
-  assert.equal(n.peersRefused(url, undefined), 2);
-  // the node then refuses without asking the site
-  const before = hits.get("unendorsed")?.node ?? 0;
-  await assert.rejects(n.witness(url), /2 peer nodes checked/);
-  assert.equal(hits.get("unendorsed")?.node ?? 0, before);
-  // another page is another question
-  assert.equal(n.peersRefused(url, `${site}/docs`), 0);
-});
-
-test("a node that finds no endorsement tells its peers", async () => {
-  const url = `${site}/s/unendorsed.sh?shared`;
-  await assert.rejects(nodes[0].witness(url), /does not tell users/);
-  // the note travels over HTTP to both peers
-  for (let i = 0; i < 50 && !nodes[1].refusedBy.has(url + " "); i++) await new Promise((r) => setTimeout(r, 20));
-  assert.ok(nodes[1].refusedBy.get(url + " ")?.has(nodes[0].key.pub));
-  assert.ok(nodes[2].refusedBy.get(url + " ")?.has(nodes[0].key.pub));
-});
 
 test("the URLs a page tells people to pipe into a shell", () => {
   const page = [
@@ -452,17 +425,19 @@ test("history of a url, of a domain, and from an address, out of the verified lo
   assert.deepEqual(r.histories[0].runs.map((x) => x.content), [sha256hex(GOOD), sha256hex(EVIL), sha256hex(GOOD)]);
   assert.equal(r.histories[0].versions, 2);
   // every url at the host; and the urls a node fetched from 127.0.0.1
-  assert.ok((await urlHistory(home(), { domain: "127.0.0.1" })).histories.some((h) => h.url === d));
-  assert.ok((await urlHistory(home(), { ip: "127.0.0.1" })).histories.some((h) => h.url === `${site}/s/plain.sh`));
+  // (by hash: a client that never asked about these urls sees only origin and hash)
+  const byDomain = await urlHistory(home(), { domain: "127.0.0.1" });
+  const dh = byDomain.histories.find((h) => h.key === urlHash(d));
+  assert.ok(dh);
+  assert.match(dh.url, /<path sha256 [0-9a-f]{16}>/);
+  assert.ok((await urlHistory(home(), { ip: "127.0.0.1" })).histories.some((h) => h.key === urlHash(`${site}/s/plain.sh`)));
+  // a client that asked about a url sees it by name
+  const h = home();
+  await witcurl(h, `${site}/s/plain.sh`);
+  assert.ok((await urlHistory(h, { domain: "127.0.0.1" })).histories.some((x) => x.url === `${site}/s/plain.sh`));
   const since = Date.now() - 10 * 60_000;
   const recent = await urlHistory(home(), { url: d, since });
   assert.ok(recent.histories.every((h) => h.raw.every((o) => o.time >= since)));
   assert.ok(!recent.histories.some((h) => h.runs.some((x) => x.content === sha256hex(EVIL))));
 });
 
-test("a page vouches for scripts on its own site: the same registrable domain", () => {
-  assert.ok(sameSite("https://rustup.rs/", "https://sh.rustup.rs/"));
-  assert.ok(sameSite("https://www.example.co.uk/install", "https://get.example.co.uk/i.sh"));
-  assert.ok(!sameSite("https://alice.github.io/", "https://bob.github.io/x.sh"));
-  assert.ok(!sameSite("https://example.com/", "https://example.org/x.sh"));
-});

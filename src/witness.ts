@@ -1,11 +1,9 @@
 // How a log node fetches a URL for witcurl, without becoming a weapon.
 //  - Only http(s), never private, loopback or link-local addresses (checked
 //    at connect time, per redirect hop, so DNS rebinding cannot slip by).
-//  - Only URLs the site itself tells people to pipe into a shell: the page
-//    the user names (on the same site: the same registrable domain, so
-//    rustup.rs may vouch for sh.rustup.rs) or the front page of the script's
-//    host or of its site must mention the URL next to `| sh` or `| bash`.
-//    witcurl is not a free fetch-anything proxy.
+//  - No query string, fragment or credentials in the URL (events.ts
+//    unwitnessable): a node does not follow links that confirm, unsubscribe
+//    or carry a token. The node never hands the bytes out, only their hash.
 //  - Each URL is fetched at most once per window per node, however many
 //    clients ask; each host at most HOST_PER_HOUR times an hour, each
 //    registrable domain DOMAIN_PER_HOUR, and each address the node connects
@@ -13,14 +11,12 @@
 //    sslip.io) share one budget.
 //  - A script may redirect to another host (installers often point at
 //    GitHub Releases or a CDN), but each host it lands on is charged from
-//    its own hourly budget, so an endorsed page cannot aim the network at
-//    a victim for more than that budget. Endorsement pages themselves must
-//    stay on their host.
+//    its own hourly budget, so no URL can aim the network at a victim for
+//    more than that budget.
 //  - The whole node fetches at most GLOBAL_PER_HOUR scripts an hour and
-//    MAX_INFLIGHT at a time; a host that does not endorse a URL is not
-//    asked again for ten minutes.
-//  - Size and time are capped; an endorsement page is read only up to
-//    MAX_PAGE and the rest is never downloaded.
+//    MAX_INFLIGHT at a time, and a client pays proof of work for every
+//    request to every node (pow.ts).
+//  - Size and time are capped.
 
 import { spawn } from "node:child_process";
 import * as dns from "node:dns";
@@ -29,14 +25,11 @@ import * as net from "node:net";
 import { Limiter } from "./limits.ts";
 
 export const MAX_SCRIPT = 5 * 1024 * 1024;
-export const MAX_PAGE = 256 * 1024;
+export const MAX_PAGE = 256 * 1024; // a page the client reads for its curl | sh lines
 export const WINDOW_MS = 60_000;
 export const HOST_PER_HOUR = 30;
 export const DOMAIN_PER_HOUR = 60;
 export const IP_PER_HOUR = 30;
-export const ENDORSE_TTL_MS = 24 * 3600_000;
-export const NEGATIVE_TTL_MS = 10 * 60_000;
-export const PAGE_TTL_MS = 5 * 60_000;
 export const GLOBAL_PER_HOUR = 600;
 export const MAX_INFLIGHT = 8;
 // a node waits a random 0..JITTER_MS before it fetches, so its request does
@@ -197,25 +190,6 @@ function shellLines(page: string): string[] {
   return lines.filter((l) => l.length <= 4096 && pipe.test(l) && /\b(curl|wget|fetch)\b/.test(l));
 }
 
-// does page text tell people to pipe this URL into a shell?
-export function endorses(page: string, url: string): boolean {
-  const u = new URL(url);
-  const forms = new Set([url, u.href, u.host + u.pathname + u.search, u.pathname + u.search].filter((s) => s.length > 1));
-  // a bare https://host (pathname "/") is written without the slash
-  if (u.pathname === "/" && !u.search) forms.add(`${u.protocol}//${u.host}`);
-  // a form counts only where the URL ends: /install.sh is not /install.sh.bak
-  const at = (l: string, f: string) => {
-    for (let i = l.indexOf(f); i >= 0; i = l.indexOf(f, i + 1)) if (!/[\w/.~%?=&#-]/.test(l[i + f.length] ?? "")) return true;
-    return false;
-  };
-  return shellLines(page).some((l) => [...forms].some((f) => at(l, f)));
-}
-
-// a page may vouch for scripts on its own site: the same registrable domain
-export function sameSite(a: string, b: string): boolean {
-  return registrable(new URL(a).host) === registrable(new URL(b).host);
-}
-
 // every URL the page tells people to pipe into a shell, in page order
 export function pipedUrls(page: string): string[] {
   const out = new Set<string>();
@@ -236,58 +210,17 @@ export class WitnessDesk {
   allowPrivate: boolean;
   now: () => number = Date.now;
   private recent = new Map<string, { at: number; p: Promise<{ body: Buffer; at: number; ip?: string }> }>();
-  private endorsed = new Map<string, number>();
-  private refused = new Map<string, number>(); // url -> when the host did not endorse it
-  private pages = new Map<string, { body: string; at: number }>();
   private limiter = new Limiter();
   private inflight = 0;
   fetches = 0; // how many times this node actually fetched a script
 
   fetchOpts: Pick<FetchOpts, "iface" | "proxy">;
-  // shared refusals: how many peers (enough of them) found no endorsement,
-  // and what to do when this node finds none
-  peersRefused: (url: string, page: string | undefined) => number = () => 0;
-  onUnendorsed: (url: string, page: string | undefined) => void = () => undefined;
   jitterMs: number;
 
   constructor(allowPrivate = false, fetchOpts: Pick<FetchOpts, "iface" | "proxy"> = {}, jitterMs = JITTER_MS) {
     this.allowPrivate = allowPrivate;
     this.fetchOpts = fetchOpts;
     this.jitterMs = jitterMs;
-  }
-
-  private async checkEndorsed(url: string, page: string | undefined): Promise<void> {
-    const u = new URL(url);
-    const key = url + " " + (page ?? "/");
-    const t = this.endorsed.get(key);
-    if (t !== undefined && this.now() - t < ENDORSE_TTL_MS) return;
-    const no = this.refused.get(key);
-    if (no !== undefined && this.now() - no < NEGATIVE_TTL_MS) throw new Error(`${u.host} does not tell users to pipe ${url} into a shell; witcurl will not fetch it`);
-    const peers = this.peersRefused(url, page);
-    if (peers > 0) throw new Error(`${u.host} does not tell users to pipe ${url} into a shell (${peers} peer nodes checked); witcurl will not fetch it`);
-    // no page named: the front page of the script's host, then of its site
-    const site = `${u.protocol}//${registrable(u.host)}/`;
-    const pages = page ? [page] : [...new Set([`${u.protocol}//${u.host}/`, net.isIP(registrable(u.host)) ? `${u.protocol}//${u.host}/` : site])];
-    for (const p of pages) {
-      if (!sameSite(p, url)) throw new Error("the page must be on the script's own site");
-      // one fetch of a page serves every URL checked against it for a while
-      let text = this.pages.get(p);
-      if (!text || this.now() - text.at > PAGE_TTL_MS) {
-        this.hit(new URL(p).host);
-        const { body } = await guardedGet(p, { ...this.fetchOpts, allowPrivate: this.allowPrivate, max: MAX_PAGE, truncate: true, sameHost: true, onAddr: (a) => this.hitAddr(a) });
-        text = { body: body.toString("utf8"), at: this.now() };
-        this.pages.set(p, text);
-        if (this.pages.size > 10_000) this.pages.clear();
-      }
-      if (endorses(text.body, url)) {
-        this.endorsed.set(key, this.now());
-        return;
-      }
-    }
-    this.refused.set(key, this.now());
-    if (this.refused.size > 100_000) this.refused.clear();
-    this.onUnendorsed(url, page);
-    throw new Error(`${u.host} does not tell users to pipe ${url} into a shell; witcurl will not fetch it`);
   }
 
   // every outbound request counts against its host and the whole node
@@ -308,8 +241,7 @@ export class WitnessDesk {
 
   // the bytes at url, fetched at most once per window by this node
   // ip: the address the bytes came from (the last hop), unless fetched through a proxy
-  async fetch(url: string, page?: string): Promise<{ body: Buffer; at: number; ip?: string }> {
-    if (page !== undefined && !sameSite(page, url)) throw new Error("the page must be on the script's own site");
+  async fetch(url: string): Promise<{ body: Buffer; at: number; ip?: string }> {
     const t = this.now();
     const r = this.recent.get(url);
     if (r && t - r.at < WINDOW_MS) return r.p;
@@ -317,7 +249,6 @@ export class WitnessDesk {
     this.inflight++;
     const p = (async () => {
       try {
-        await this.checkEndorsed(url, page);
         this.hit(new URL(url).host);
         this.fetches++;
         if (this.jitterMs > 0) await new Promise((r) => setTimeout(r, Math.random() * this.jitterMs));

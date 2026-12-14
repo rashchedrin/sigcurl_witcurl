@@ -33,10 +33,16 @@ export type KeyBody = {
   time: number;
 };
 
-// witcurl: a log node's signed testimony "at time, url served these bytes"
+// witcurl: a log node's signed testimony "at time, url served these bytes".
+// The log is public, so it does not hold the URL: only its origin (scheme,
+// host, port), for looking up a site or an address, and the SHA-256 of the
+// whole URL, which anyone who knows the URL can compute. Witnesses made
+// before this held the url itself; they are still read.
 export type WitnessBody = {
   kind: "witness";
-  url: string;
+  origin?: string; // https://host[:port]
+  url_hash?: string; // sha256 of the normalized url (urlHash)
+  url?: string; // older witnesses only
   content: string; // sha256 of what the node received
   size: number;
   signer: string; // the witnessing node's log key
@@ -148,9 +154,12 @@ export function shapeError(e: unknown): string | null {
     return null;
   }
   if (b.kind === "witness") {
-    if (keys !== "content,kind,signer,size,time,url" && keys !== "content,ip,kind,signer,size,time,url") return "bad witness fields";
+    const k = keys.replace(",ip,", ",");
+    if (k !== "content,kind,origin,signer,size,time,url_hash" && k !== "content,kind,signer,size,time,url") return "bad witness fields";
     if (b.ip !== undefined && (typeof b.ip !== "string" || b.ip.length > 45 || net.isIP(b.ip) === 0)) return "bad witness ip";
-    if (typeof b.url !== "string" || b.url.length > 2048 || !/^https?:\/\//.test(b.url)) return "bad url";
+    if (b.url !== undefined && (typeof b.url !== "string" || b.url.length > 2048 || !/^https?:\/\//.test(b.url))) return "bad url";
+    if (b.url_hash !== undefined && !isHex(b.url_hash, 32)) return "bad url hash";
+    if (b.origin !== undefined && (typeof b.origin !== "string" || b.origin.length > 300 || !/^https?:\/\//.test(b.origin) || originOf(b.origin) !== b.origin)) return "bad origin";
     if (!isHex(b.content, 32) || !nat(b.size) || !isHex(b.signer, 32) || !nat(b.time)) return "bad witness";
     return null;
   }
@@ -235,4 +244,50 @@ export function sthOk(s: STH, logPub: string): boolean {
   if (!s || keyId(logPub) !== s.log || !Number.isSafeInteger(s.size) || s.size < 0 || !isHex(s.root, 32)) return false;
   const { sig, ...body } = s;
   return verify(STH_DOMAIN, body, sig, logPub);
+}
+
+// URLs in witnesses
+// -----------------
+
+// the form every party hashes: what URL parsing makes of it
+export function normUrl(url: string): string {
+  return new URL(url).href;
+}
+
+export function urlHash(url: string): string {
+  return sha256hex(normUrl(url));
+}
+
+export function originOf(url: string): string | null {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
+  }
+}
+
+// a witness's url hash and origin, for either form
+export function witnessKey(b: WitnessBody): string {
+  return b.url_hash ?? urlHash(b.url!);
+}
+
+export function witnessOrigin(b: WitnessBody): string {
+  return b.origin ?? new URL(b.url!).origin;
+}
+
+// why a url cannot be witnessed, or null: only plain https (or http) URLs,
+// no query string or fragment (links that confirm, unsubscribe or carry a
+// token are not for a public network to follow), no user or password
+export function unwitnessable(url: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return "not a URL";
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return "only http(s) URLs are witnessed";
+  if (url.length > 2048) return "URL too long";
+  if (u.username || u.password) return "URLs with a user or password are not witnessed";
+  if (url.includes("?") || url.includes("#")) return "URLs with a query string or fragment (?... or #...) are not witnessed: such links can confirm, unsubscribe or carry a token";
+  return null;
 }

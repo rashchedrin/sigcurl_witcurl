@@ -11,11 +11,11 @@ import type { AddressInfo } from "node:net";
 
 import { generateKey, keyId, sha256hex } from "../src/crypto.ts";
 import { readCapped } from "../src/client.ts";
-import { seal, shapeError, type KeyBody, type PublishBody, type WitnessBody } from "../src/events.ts";
+import { seal, shapeError, urlHash, type KeyBody, type PublishBody, type WitnessBody } from "../src/events.ts";
 import { Limiter } from "../src/limits.ts";
 import { clientAddress, isShellText, LogNode } from "../src/node.ts";
 import { solve } from "../src/pow.ts";
-import { endorses, guardedGet, registrable, WitnessDesk, HOST_PER_HOUR, IP_PER_HOUR, MAX_PAGE } from "../src/witness.ts";
+import { guardedGet, pipedUrls, registrable, WitnessDesk, HOST_PER_HOUR, IP_PER_HOUR, MAX_PAGE } from "../src/witness.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "abuse-test-"));
 const servers: http.Server[] = [];
@@ -92,7 +92,7 @@ test("an operator's archive: text scripts only, never served, kept only for the 
   const c = Buffer.from("#!/bin/sh\necho c\n");
   for (const d of [a, b, c]) {
     x.putBlob(sha256hex(d), d);
-    x.submit(seal({ kind: "witness", url: "https://x.example/i.sh", content: sha256hex(d), size: d.length, signer: x.key.pub, time: t } as WitnessBody, x.key.priv));
+    x.submit(seal({ kind: "witness", origin: "https://x.example", url_hash: urlHash("https://x.example/i.sh"), content: sha256hex(d), size: d.length, signer: x.key.pub, time: t } as WitnessBody, x.key.priv));
   }
   const verdict = (k: typeof chosen, d: Buffer) =>
     x.submit(solve(seal({ kind: "verdict", content: sha256hex(d), malicious: true, note: "", signer: k.pub, time: t }, k.priv), 8));
@@ -223,8 +223,8 @@ test("redirects to another host are charged to that host's budget; endorsement p
       failed++;
     }
   }
-  // the site's own budget: the front page, away.sh, then scripts up to HOST_PER_HOUR
-  assert.equal(40 - failed, HOST_PER_HOUR - 2);
+  // the site's own budget: away.sh, then scripts up to HOST_PER_HOUR
+  assert.equal(40 - failed, HOST_PER_HOUR - 1);
 });
 
 test("many names for one address share its budget", async () => {
@@ -254,8 +254,8 @@ test("many names for one address share its budget", async () => {
       }
     }
   }
-  // two front pages, then scripts until the address is spent
-  assert.equal(ok, IP_PER_HOUR - 2);
+  // scripts until the address is spent
+  assert.equal(ok, IP_PER_HOUR);
   assert.match(last, /rate limit for (address )?127\.0\.0\.1/);
 });
 
@@ -282,9 +282,9 @@ test("an endorsement page is read only up to MAX_PAGE", async () => {
   const base = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
   const early = await guardedGet(`${base}/early`, { allowPrivate: true, max: MAX_PAGE, truncate: true });
   assert.equal(early.body.length, MAX_PAGE);
-  assert.ok(endorses(early.body.toString(), url));
+  assert.deepEqual(pipedUrls(early.body.toString()), [url]);
   const late = await guardedGet(`${base}/late`, { allowPrivate: true, max: MAX_PAGE, truncate: true });
-  assert.ok(!endorses(late.body.toString(), url));
+  assert.deepEqual(pipedUrls(late.body.toString()), []);
   // cut short, a status other than 200 still fails
   await assert.rejects(guardedGet(`${base}/missing`, { allowPrivate: true, max: MAX_PAGE, truncate: true }), /HTTP 404/);
 });

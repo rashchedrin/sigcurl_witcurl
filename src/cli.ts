@@ -59,7 +59,7 @@ Publisher:
 Log node:
   sigcurl node --dir <dir> --port <p> [--host 127.0.0.1] [--peer <url>=<pubkey>]... [--gossip-ms 10000]
              [--allow-private-targets 1]   (witcurl may witness private addresses: tests only)
-             [--pow-bits 20] [--witness-pow-bits 16] [--max-blob-mb 16] [--disk-quota-gb 10] [--publisher-quota-mb 512]
+             [--pow-bits 20] [--refresh-pow-bits 16] [--watch-pow-bits 20] [--max-watched 2000] [--max-blob-mb 16] [--disk-quota-gb 10] [--publisher-quota-mb 512]
              [--tls 0]   (plain http; by default https on the node's own key, which clients pin: no CA)
              [--denylist <file of sha256>] [--trust-proxy loopback|fly]   (behind a TLS proxy on this machine, or Fly.io)
              [--fetch-proxy socks5h://127.0.0.1:9050] [--fetch-interface <addr>]   (how witnesses
@@ -294,7 +294,9 @@ export async function main(argv: string[]): Promise<number> {
       const opts = Object.fromEntries(Object.entries({
         allowPrivate: flag(a, "allow-private-targets") === "1",
         powBits: num("pow-bits", 1),
-        witnessPowBits: num("witness-pow-bits", 1),
+        refreshPowBits: num("refresh-pow-bits", 1),
+        watchPowBits: num("watch-pow-bits", 1),
+        maxWatched: num("max-watched", 1),
         maxBlob: num("max-blob-mb", 1 << 20),
         diskQuota: num("disk-quota-gb", 1 << 30),
         publisherQuota: num("publisher-quota-mb", 1 << 20),

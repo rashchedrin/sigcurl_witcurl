@@ -291,26 +291,109 @@ form, so update them with the nodes.
   still share that address, so a victim's IP gets at most 30 requests an
   hour from each node, through any number of names.
 - Scripts are capped at 5 MB, with 15 s timeouts.
-- A witness request costs the client proof of work (16 bits by default,
-  `--witness-pow-bits`, shown in `/v1/info`), bound to the node's key, the
-  URL and the minute. Work done for one node is no use on another,
-  so making N nodes fetch costs N times the work: the network does not
-  multiply what one client can do for free. (Older nodes ask for none; the
-  client then sends none.)
+- Questions are free; a request that makes a node fetch costs proof of
+  work, bound to that node (see "What a request costs" below), so making N
+  nodes fetch costs N times the work: the network does not multiply what
+  one client can do for free.
 - Nodes never fetch private, loopback or link-local addresses. The check
   runs on every DNS answer at connect time and on every redirect, so DNS
   rebinding can't get around it. (`--allow-private-targets 1` turns this off,
   for tests only.)
-- A site that offers curl | sh does get one fetch per node per minute while
-  people use witcurl on it. That's the price of the advice.
+- A site gets at most one fetch per node per minute for a URL however many
+  people use witcurl on it, plus each node's own re-checks of the URLs it
+  watches, which all together stay within half of the node's budget.
+
+### What a request costs
+
+A node answers three kinds of request.
+
+| Tier | What it does | Proof of work | Other limits |
+|---|---|---|---|
+| info | answers from the node's index: a URL's history, alarms, the URLs of a domain or an address | none | 300 a minute per client address |
+| refresh | fetches a URL the node already watches, now, and logs the witness | 16 bits | only watched URLs; asked again within a minute, answered from cache, for free |
+| watch | adds a URL to the node's watch list, then as refresh | 20 bits | see the watch list below |
+
+`witcurl <url>` asks for info first, from every node. If enough nodes'
+latest witness of the URL is exactly the bytes it got, it decides from that
+and costs no work at all, which is the usual case for a script anyone has
+checked before. Only a node whose latest witness differs (a new version, or
+bytes aimed at you) is asked to refresh, and only a node that does not watch
+the URL yet is asked to watch it. `witcurl alarms` and `witcurl history` are
+info only.
+
+The work is SHA-256 over the node's key, the tier, the URL's hash and the
+minute, with a nonce; the node takes this minute's or the last. Measured on
+the development machine (one core of an AMD Ryzen AI 9, about 380 000 hashes
+a second in Node):
+
+| Bits | Hashes (expected) | Time per node |
+|---:|---:|---:|
+| 16 | 65 536 | 0.17 s |
+| 18 | 262 144 | 0.6 s |
+| 20 | 1 048 576 | 3-4 s (spread is wide: it is a lottery) |
+| 22 | 4 194 304 | 11-15 s |
+
+The client solves for several nodes at once in worker threads, so a watch
+request to four nodes takes as long as to one (3.7 s measured).
+
+Why these numbers, and not more:
+- **Refresh: 16 bits.** A refresh makes the node do one fetch of at most
+  5 MB, a few tens of milliseconds of its CPU. 0.17 s of the client's CPU is
+  several times that, so no client gets work out of a node cheaper than the
+  node does it. More would not protect anyone: what a fetch costs the site is
+  bounded by the per-URL minute, the per-host, per-domain and per-address
+  budgets and the size cap, whatever the work. And a refresh is rare (only
+  when your bytes differ from the latest witness), so 0.17 s per node is
+  never in the way.
+- **Watch: 20 bits.** A place on the watch list is the scarce thing: it costs
+  the node a share of its re-checks for up to 30 days. The re-checks of all
+  watched URLs together are held to 300 an hour (half the node's fetch
+  budget) by spacing them out as the list grows, so a new URL never adds
+  load, it thins everyone's re-checks; so the work has to price a place, not
+  a fetch. 20 bits is 16 times a refresh, about 3 s, paid once per URL by the
+  first person anywhere who checks it; 22 bits would make that first check
+  take 11-15 s and buy little more, since:
+- **Proof of work does not stop a determined attacker** (a GPU does 10^9
+  SHA-256 hashes a second or more), so the watch list is guarded by limits
+  that do not depend on it: at most 2000 URLs (`--max-watched`), 50 per
+  registrable domain, 20 new ones a day per client address, a place given up
+  only when it has not been paid for (by a refresh or a watch request) for
+  longer than every other, and never within a day of being paid for, and
+  dropped when not paid for in 30 days. Filling a node's list takes 40
+  registrable domains and 100 address-days; it does not let anyone aim the
+  node at a victim beyond the fetch budgets, and the cost of it is the
+  attacker's.
+- **Info is free** because it costs the node a lookup: answers are worked
+  out from an index kept as entries arrive, and kept until the log grows.
+
+### Info answers, and what they prove
+
+A node keeps an index as entries arrive: witnesses by URL hash, host,
+registrable domain and address; the alarms each URL's history gives
+(worked out again only when it changes, or every 5 minutes for those that
+depend on time); marks on bytes. A question is answered from the index, the
+answer is kept until the next tree head, and served with an etag.
+
+Each answer is signed by the node and names the signed tree head it was read
+from. A URL's history comes with its witness and verdict entries and an
+inclusion proof for each, so the client checks every one against the head
+without downloading the log, and checks the head against the last one it
+saw (consistency proof). What a proof cannot show is that nothing was left
+out, so the client asks every node it trusts: witnesses are cross-logged, so
+a node that hides one is contradicted by another node's proof, and its signed
+answer is the evidence. Alarm answers are the node's signed word; for the
+alarms a URL's witnesses give, the client works them out again from the
+witnesses the node proves, and says when they do not match, and when only
+some nodes report an alarm. `--deep` takes no node's word for anything: it
+downloads every log in full and works it all out locally, as before.
 
 ### Alarms: has the network seen anything wrong?
 
 `witcurl alarms` answers it for everything the configured logs hold, or for
 one domain (`--domain`: the host, its subdomains or its registrable domain),
-one address (`--ip`) or one URL (`--url`). It is computed on your machine
-from the signed entries of fully verified log mirrors; no node's word is
-taken for it. It exits 1 when there is an alarm, so scripts can use it.
+one address (`--ip`) or one URL (`--url`), from every node's signed info
+answer (above; `--deep` works it out from full log mirrors instead). It
+exits 1 when there is an alarm, so scripts can use it.
 
 | Alarm | Meaning |
 |---|---|
@@ -329,8 +412,9 @@ the network, so that is not an alarm here.
 
 ### History: which bytes a URL served, and when
 
-`witcurl history <url>` reads the same verified mirrors and lists the
-hashes witnessed at that URL as runs, oldest first: a version swapped in and
+`witcurl history <url>` asks every node for the URL's proven witnesses (the
+last week by default, `--since` for more; `--deep` reads full mirrors) and
+lists the hashes witnessed at that URL as runs, oldest first: a version swapped in and
 back again shows as three runs. Each run has its first and last sighting,
 the number of witnesses, the nodes, the addresses (on newer witnesses), the
 size, and any malicious mark or takedown. The current version is marked, and
@@ -373,7 +457,7 @@ free-for-all. The limits are defaults; `sigcurl node` takes flags for them.
 | Spam identities, verdicts and ratings (Sybil) | Proof of work: 20 bits, about a second of CPU, for every new publisher, verdict and rating. Reputation counts only ratings from moderators you already trust, so a crowd of fake raters adds nothing. |
 | Flooding a node | Per client address, per minute: 1200 reads, 60 writes, 20 witness requests, 512 MB of blobs. Header and request timeouts, a connection cap, and size checks before a body is read. Merkle proofs use cached subtrees, so a request costs O(log² n) hashes, not a rehash of the log. |
 | Replaying tree heads to make a node hammer its peers | Each pair of heads is compared once. |
-| Using our nodes to DDoS someone else (witcurl) | A node fetches plain URLs only (no query string, fragment or credentials), and hands back only a hash. Limits: once a minute per URL; per hour, 30 per host, 60 per registrable domain, 30 per address connected to (so many names for one victim share a budget), 600 per node; 8 at a time. Each witness request costs the client proof of work bound to that node, so asking N nodes costs N times the work. A script may redirect to another host, such as GitHub Releases, but each host it lands on is charged from its own budget. Private, loopback and link-local addresses are refused at every DNS answer and redirect. |
+| Using our nodes to DDoS someone else (witcurl) | A node fetches plain URLs only (no query string, fragment or credentials), and hands back only a hash. Limits: once a minute per URL; per hour, 30 per host, 60 per registrable domain, 30 per address connected to (so many names for one victim share a budget), 600 per node; 8 at a time. Questions are free; a fetch costs proof of work bound to that node (16 bits to refresh a watched URL, 20 to watch a new one), so asking N nodes costs N times the work, and the watch list is capped (2000 URLs, 50 per domain, 20 new a day per address). A script may redirect to another host, such as GitHub Releases, but each host it lands on is charged from its own budget. Private, loopback and link-local addresses are refused at every DNS answer and redirect. |
 | A hostile log or mirror sending endless data | The client reads at most 64 MB of JSON, and at most the event's declared size for a blob. |
 | A script that fetches itself forever | Nested calls carry `SIGCURL_CHAIN`, the hashes of the scripts running above them. A script already in its own chain is a loop and is refused. There is no depth limit. |
 | A moderator's mistake | Moderators can change a verdict. Only their latest one counts; earlier ones stay in the log as history. On a tie, malicious wins. |

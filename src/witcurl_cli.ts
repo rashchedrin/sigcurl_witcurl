@@ -8,7 +8,7 @@ import { isMain } from "./main.ts";
 
 import { isHex, keyId, type KeyPair } from "./crypto.ts";
 import { Home, syncLog } from "./client.ts";
-import { alarms, HIGH, urlHistory } from "./alarms.ts";
+import { alarms, deepAlarms, deepHistory, HIGH, urlHistory } from "./alarms.ts";
 import { witcurl, mark, moderators, prove, rate, reputation, scriptsOnPage, setModerators, type WitcurlResult } from "./witcurl.ts";
 import { lintGate, lintMode } from "./lint.ts";
 import { prepare, rewritePath } from "./rewrite.ts";
@@ -35,7 +35,7 @@ const HELP = `witcurl: curl | sh, witnessed by the sigcurl log network
                          default: the network stores only hashes)
       --no-rewrite       keep nested curl | sh calls as they are (by default
                          they are rewritten to witcurl, at every level)
-  witcurl alarms [--domain d] [--ip a] [--url u] [--since 7d] [--all]
+  witcurl alarms [--domain d] [--ip a] [--url u] [--since 7d] [--all] [--deep]
                                        has the network seen anything wrong: a
                                        version shown only for a while (FLASH),
                                        two versions served at once (SPLIT), bytes
@@ -43,7 +43,9 @@ const HELP = `witcurl: curl | sh, witnessed by the sigcurl log network
                                        showing two histories; at all, or at one
                                        domain, address or URL. --all adds plain
                                        updates. Exit 1 if there is an alarm.
-  witcurl history <url> | --domain d | --ip a  [--since 7d] [--raw] [--json]
+                                       Free: one signed answer per node; --deep
+                                       works it out from full log mirrors
+  witcurl history <url> | --domain d | --ip a  [--since 7d] [--raw] [--json] [--deep]
                                        the hashes the witnesses saw at a URL
                                        (or at every URL of a domain or address),
                                        oldest first: when, how often, by which
@@ -76,7 +78,7 @@ function parse(argv: string[]): Args {
     }
     if (x.startsWith("--")) {
       const k = x.slice(2);
-      const v = ["net", "no-rewrite", "write", "no-keep", "accept-fresh", "all", "json", "raw"].includes(k) ? "1" : argv[++i];
+      const v = ["net", "no-rewrite", "write", "no-keep", "accept-fresh", "all", "json", "raw", "deep"].includes(k) ? "1" : argv[++i];
       if (v === undefined) throw new Error(`${x} needs a value`);
       a.flags.set(k, [...(a.flags.get(k) ?? []), v]);
     } else a.pos.push(x);
@@ -135,7 +137,7 @@ async function witnessed(home: Home, a: Args, url: string | undefined): Promise<
   if (!url && page) url = await fromPage(page, atTerminal());
   if (!url) throw new Error("witcurl <url>");
   const min = flag(a, "min-reputation");
-  const r = await witcurl(home, url, { minReputation: min === undefined ? undefined : Number(min), keep: flag(a, "no-keep") !== "1", acceptFresh: flag(a, "accept-fresh") === "1" });
+  const r = await witcurl(home, url, { onWait: (m) => console.error(`witcurl: ${m}`), minReputation: min === undefined ? undefined : Number(min), keep: flag(a, "no-keep") !== "1", acceptFresh: flag(a, "accept-fresh") === "1" });
   report(r);
   return r;
 }
@@ -179,13 +181,15 @@ export async function main(argv: string[]): Promise<number> {
       if (since && !m) throw new Error("--since <n>d|h|m");
       const back = m ? Number(m[1]) * { d: 86400_000, h: 3600_000, m: 60_000 }[m[2] as "d" | "h" | "m"] : undefined;
       const f = { domain: flag(a, "domain"), ip: flag(a, "ip"), url: flag(a, "url"), since: back === undefined ? undefined : Date.now() - back, all: flag(a, "all") === "1" };
-      const r = await alarms(home, f);
+      const deep = flag(a, "deep") === "1";
+      const r = deep ? { ...(await deepAlarms(home, f)), nodes: 0 } : await alarms(home, f);
       for (const n of r.notes) console.error(`  note: ${n}`);
       const scope = [f.domain && `domain ${f.domain}`, f.ip && `address ${f.ip}`, f.url && `url ${f.url}`].filter(Boolean).join(", ") || "anywhere";
       const at = scope === "anywhere" ? scope : `at ${scope}`;
       const high = r.alarms.filter((x) => HIGH.has(x.kind)).length;
       const when = since ? ` in the last ${since}` : "";
-      console.log(high ? `${high} alarm(s) ${at}${when} (${r.witnesses} witnesses checked)` : `no alarms seen by the network ${at}${when} (${r.witnesses} witnesses checked)`);
+      const basis = deep ? `${r.witnesses} witnesses checked in full log mirrors` : `answers from ${r.nodes} of ${home.config().logs.length} nodes`;
+      console.log(high ? `${high} alarm(s) ${at}${when} (${basis})` : `no alarms seen by the network ${at}${when} (${basis})`);
       for (const x of r.alarms) {
         const where = x.url ? `${x.domain}  ${x.ips.length ? x.ips.join(",") : "ip unknown"}  ${x.url}` : "(the log network)";
         console.log(`${new Date(x.time).toISOString().slice(0, 16).replace("T", " ")}Z  ${x.kind.padEnd(12)} ${where}\n    ${x.what}${x.nodes.length ? `  [${x.nodes.map((k) => k.slice(0, 8)).join(" ")}]` : ""}`);
@@ -199,7 +203,7 @@ export async function main(argv: string[]): Promise<number> {
       if (since && !m) throw new Error("--since <n>d|h|m");
       const target = { url: a.pos[1], domain: flag(a, "domain"), ip: flag(a, "ip"), since: m ? Date.now() - Number(m[1]) * { d: 86400_000, h: 3600_000, m: 60_000 }[m[2] as "d" | "h" | "m"] : undefined };
       if (!target.url && !target.domain && !target.ip) throw new Error("witcurl history <url> | --domain <d> | --ip <address>");
-      const r = await urlHistory(home, target);
+      const r = flag(a, "deep") === "1" ? await deepHistory(home, target) : await urlHistory(home, target);
       for (const n of r.notes) console.error(`  note: ${n}`);
       if (flag(a, "json") === "1") {
         console.log(JSON.stringify(r.histories, null, 2));

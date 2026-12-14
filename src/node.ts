@@ -35,13 +35,21 @@ import * as Core from "./core.ts";
 import { entryBytes, entryHash, normUrl, replayKeys, seal, shapeError, signSTH, sigOk, sthOk, unwitnessable, urlHash, witnessKey, type Envelope, type PublishBody, type STH, type TakedownBody, type WitnessBody } from "./events.ts";
 import { readCapped } from "./client.ts";
 import { Limiter, type Limit } from "./limits.ts";
-import { DEFAULT_POW_BITS, DEFAULT_WITNESS_POW_BITS, needsPow, powOk, WITNESS_PROTOCOL, witnessPowOk } from "./pow.ts";
-import { JITTER_MS, WitnessDesk } from "./witness.ts";
+import { DEFAULT_POW_BITS, DEFAULT_REFRESH_POW_BITS, DEFAULT_WATCH_POW_BITS, needsPow, powOk, WITNESS_PROTOCOL, witnessPowOk } from "./pow.ts";
+import { InfoIndex, SINCE_STEP_MS, signAnswer, type AlarmsAnswer, type UrlAnswer, type UrlsAnswer } from "./info.ts";
+import { JITTER_MS, registrable, WitnessDesk } from "./witness.ts";
 import * as M from "./merkle.ts";
 
 export const MAX_ENTRY = 8 * 1024;
-export const WATCH_MS = 24 * 3600_000; // how long a witnessed url is re-checked
-export const WATCH_EVERY_MS = 10 * 60_000; // on average; each re-check is at a random time
+// The watch list: the urls this node re-checks on its own. Places on it are
+// limited, so adding one costs the most work (pow.ts), and:
+export const WATCH_TTL_MS = 30 * 24 * 3600_000; // dropped unless a refresh or a watch request renews it
+export const WATCH_EVERY_MS = 10 * 60_000; // re-checked this often at best, at random times
+export const RECHECK_PER_HOUR = 300; // re-checks of all urls together (half the node's fetch budget)
+export const MAX_WATCHED = 2000;
+export const WATCHED_PER_DOMAIN = 50; // per registrable domain
+export const NEW_WATCHES_PER_IP_DAY = 20;
+export const MIN_HOLD_MS = 24 * 3600_000; // a place is never taken over within a day of being paid for
 // a witness whose time is further than this from the node's clock is refused,
 // so no node can backdate a witness to make a version look settled
 export const MAX_WITNESS_SKEW_MS = 2 * 60_000;
@@ -49,7 +57,9 @@ export const MAX_WITNESS_SKEW_MS = 2 * 60_000;
 export type NodeOpts = {
   allowPrivate: boolean; // witcurl may witness private addresses (tests only)
   powBits: number;
-  witnessPowBits: number; // work a client pays this node per witness request
+  refreshPowBits: number; // work a client pays to have a watched url fetched again now
+  watchPowBits: number; // work a client pays to add a url to the watch list
+  maxWatched: number;
   maxBlob: number;
   diskQuota: number; // all blobs together
   publisherQuota: number; // all of one publisher's releases together
@@ -74,7 +84,9 @@ export type NodeOpts = {
 export const DEFAULTS: NodeOpts = {
   allowPrivate: false,
   powBits: DEFAULT_POW_BITS,
-  witnessPowBits: DEFAULT_WITNESS_POW_BITS,
+  refreshPowBits: DEFAULT_REFRESH_POW_BITS,
+  watchPowBits: DEFAULT_WATCH_POW_BITS,
+  maxWatched: MAX_WATCHED,
   maxBlob: 16 * 1024 * 1024,
   diskQuota: 10 * 1024 ** 3,
   publisherQuota: 512 * 1024 ** 2,
@@ -93,11 +105,17 @@ export const DEFAULTS: NodeOpts = {
 const READS: Limit = { budget: 1200, windowMs: 60_000 };
 const WRITES: Limit = { budget: 60, windowMs: 60_000 };
 const WITNESS: Limit = { budget: 20, windowMs: 60_000 };
+const INFO: Limit = { budget: 300, windowMs: 60_000 }; // free questions
+const NEW_WATCH: Limit = { budget: NEW_WATCHES_PER_IP_DAY, windowMs: 24 * 3600_000 };
 const BLOB_MB: Limit = { budget: 512, windowMs: 60_000 }; // megabytes served
 
 export type Peer = { url: string; key: string };
 
 export type Equivocation = { log: string; a: STH; b: STH; why: string };
+
+// a url on the watch list: paid is when a refresh or a watch request last
+// paid for it (it renews the place), next when it is due a re-check
+export type Watch = { url: string; added: number; paid: number; next: number };
 
 export class LogNode {
   dir: string;
@@ -126,7 +144,11 @@ export class LogNode {
   checked = new Set<string>(); // head pairs already compared
   equivocations: Equivocation[] = [];
   head: STH | null = null;
-  watched = new Map<string, { until: number; next: number }>(); // urls this node re-checks (in memory only)
+  // the watch list, by url hash; kept on disk (watch.json), the only place a
+  // node keeps urls in clear, since it must fetch them
+  watched = new Map<string, Watch>();
+  info = new InfoIndex();
+  private answers = new Map<string, { head: string; body: string; etag: string }>();
   now: () => number = Date.now;
 
   constructor(dir: string, peers: Peer[] = [], opts: Partial<NodeOpts> | boolean = {}) {
@@ -145,6 +167,8 @@ export class LogNode {
     if (fs.existsSync(ef)) {
       for (const line of fs.readFileSync(ef, "utf8").split("\n")) if (line) this.index(JSON.parse(line));
     }
+    const wf = path.join(dir, "watch.json");
+    if (fs.existsSync(wf)) for (const w of JSON.parse(fs.readFileSync(wf, "utf8")) as Watch[]) this.watched.set(urlHash(w.url), w);
     // blobs on disk that no entry names are uploads waiting to be published
     for (const f of fs.readdirSync(blobs)) {
       if (isHex(f, 32) && !this.published.has(f) && !this.evidence.has(f)) this.uploads.set(f, fs.statSync(path.join(blobs, f)).mtimeMs);
@@ -186,6 +210,7 @@ export class LogNode {
       if (!map.has(k)) map.set(k, []);
       map.get(k)!.push(i);
     }
+    this.info.add(e, i);
     this.head = null;
   }
 
@@ -336,9 +361,6 @@ export class LogNode {
     if (no) throw new Error(no);
     url = normUrl(url);
     const { body: data, at, ip } = await this.desk.fetch(url);
-    // keep re-checking this url for a day, so a swap shown only briefly is
-    // seen and logged even if nobody happened to run witcurl right then
-    if (!this.watched.has(url)) this.watched.set(url, { until: this.now() + WATCH_MS, next: this.nextCheck() });
     const content = sha256hex(data);
     // denied bytes are not witnessed, so witcurl cannot gather a quorum for them
     if (this.denied(content)) throw new Error("this content is on this log's denylist; not witnessed");
@@ -355,30 +377,92 @@ export class LogNode {
     return { witness: this.entries[r.index], index: r.index };
   }
 
-  // when to re-check a url next: WATCH_EVERY_MS on average, at a random
-  // time, so the site cannot recognise the node by a regular schedule
+  // A witness request, by tier (pow.ts): a refresh of a url this node
+  // watches, or a request to watch a new one. who: the client's address.
+  async request(url: unknown, tier: unknown, pow: unknown, who: string): Promise<{ witness: Envelope; index: number }> {
+    if (typeof url !== "string") throw new Error("bad url");
+    if (tier !== "refresh" && tier !== "watch") throw new Error("tier must be refresh or watch");
+    const no = unwitnessable(url);
+    if (no) throw new Error(no);
+    url = normUrl(url);
+    const key = urlHash(url);
+    const w = this.watched.get(key);
+    const t = this.now();
+    if (tier === "refresh" && !w) throw Object.assign(new Error("this node does not watch this url: ask with tier watch"), { status: 409 });
+    // fetched within the last minute: the same answer for everyone, for free
+    if (w && this.desk.isFresh(url)) return this.witness(url);
+    const bits = tier === "refresh" ? this.opts.refreshPowBits : this.opts.watchPowBits;
+    if (!witnessPowOk(this.key.pub, tier, key, pow, bits, t)) throw new Error(`needs proof of work (${tier}: ${bits} bits, see /v1/info witnessPow)`);
+    if (!w) this.admit(url, key, who);
+    let r: { witness: Envelope; index: number };
+    try {
+      r = await this.witness(url);
+    } catch (err) {
+      // a url whose first fetch fails takes no place on the list
+      if (!w) this.watched.delete(key);
+      throw err;
+    }
+    const x = this.watched.get(key);
+    if (x) x.paid = t;
+    this.saveWatch();
+    return r;
+  }
+
+  // a new url on the watch list, within its limits: per registrable domain,
+  // per client address a day, and the whole list, where the place paid for
+  // longest ago is given up, but never within a day of being paid for
+  private admit(url: string, key: string, who: string): void {
+    const t = this.now();
+    const dom = registrable(new URL(url).host);
+    if ([...this.watched.values()].filter((w) => registrable(new URL(w.url).host) === dom).length >= WATCHED_PER_DOMAIN) throw Object.assign(new Error(`this node already watches ${WATCHED_PER_DOMAIN} urls on ${dom}`), { status: 429 });
+    if (this.watched.size >= this.opts.maxWatched) {
+      const [oldKey, old] = [...this.watched.entries()].sort((a, b) => a[1].paid - b[1].paid)[0];
+      if (t - old.paid < MIN_HOLD_MS) throw Object.assign(new Error("this node's watch list is full; try again tomorrow"), { status: 429 });
+      this.watched.delete(oldKey);
+    }
+    this.limiter.now = this.now;
+    if (!this.limiter.take(`watch:${who}`, { budget: NEW_WATCH.budget * this.opts.limitScale, windowMs: NEW_WATCH.windowMs })) throw Object.assign(new Error(`at most ${NEW_WATCHES_PER_IP_DAY} new urls a day from one address`), { status: 429 });
+    this.watched.set(key, { url, added: t, paid: t, next: this.nextCheck() });
+  }
+
+  saveWatch(): void {
+    const f = path.join(this.dir, "watch.json");
+    fs.writeFileSync(f + ".tmp", JSON.stringify([...this.watched.values()]));
+    fs.renameSync(f + ".tmp", f);
+  }
+
+  // when to re-check a url next: every WATCH_EVERY_MS at best, less often
+  // when the list is long, so all re-checks together stay within
+  // RECHECK_PER_HOUR; at a random time, so the site cannot recognise the
+  // node by a regular schedule
   private nextCheck(): number {
-    return this.now() + Math.round(WATCH_EVERY_MS * (0.5 + Math.random()));
+    const every = Math.max(WATCH_EVERY_MS, (this.watched.size * 3600_000) / RECHECK_PER_HOUR);
+    return this.now() + Math.round(every * (0.5 + Math.random()));
   }
 
   // one round of re-checks: every watched url that is due (each counts
-  // against the same per-host and per-node fetch budgets as any witness)
+  // against the same per-host and per-node fetch budgets as any witness);
+  // a place not paid for in WATCH_TTL_MS is given up
   async watchTick(all = false): Promise<void> {
     const t = this.now();
-    for (const [url, w] of this.watched) {
-      if (t > w.until) {
-        this.watched.delete(url);
+    let changed = false;
+    for (const [key, w] of this.watched) {
+      if (t - w.paid > WATCH_TTL_MS) {
+        this.watched.delete(key);
+        changed = true;
         continue;
       }
       if (!all && t < w.next) continue;
       w.next = this.nextCheck();
       try {
-        await this.witness(url);
+        await this.witness(w.url);
       } catch {
         // a down site or a spent budget just skips this round
       }
     }
+    if (changed) this.saveWatch();
   }
+
 
   // the operator removes bytes from this mirror, in public
   takedown(content: string, reason: string): Envelope {
@@ -503,6 +587,25 @@ export class LogNode {
     }
   }
 
+  // an info answer: made once per head, then served as it is (with an etag,
+  // so a client that has it gets a 304)
+  private answer(req: http.IncomingMessage, res: http.ServerResponse, key: string, make: (sth: STH) => unknown): void {
+    const sth = this.sth();
+    let a = this.answers.get(key);
+    if (!a || a.head !== sth.sig) {
+      const body = JSON.stringify(make(sth));
+      a = { head: sth.sig, body, etag: `"${sha256hex(body).slice(0, 32)}"` };
+      if (this.answers.size > 10_000) this.answers.clear();
+      this.answers.set(key, a);
+    }
+    if (req.headers["if-none-match"] === a.etag) {
+      res.writeHead(304, { etag: a.etag });
+      return void res.end();
+    }
+    res.writeHead(200, { "content-type": "application/json", "x-content-type-options": "nosniff", etag: a.etag, "cache-control": "no-cache" });
+    res.end(a.body);
+  }
+
   private async route(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const u = new URL(req.url ?? "/", "http://x");
     const q = (k: string) => {
@@ -514,7 +617,41 @@ export class LogNode {
     const write = req.method !== "GET";
     this.limit(req, write ? "write" : "read", write ? WRITES : READS);
     if (req.method === "GET" && p === "/v1/sth") return send(res, 200, this.sth());
-    if (req.method === "GET" && p === "/v1/info") return send(res, 200, { log: this.id, key: this.key.pub, peers: this.peers, powBits: this.opts.powBits, witnessPowBits: this.opts.witnessPowBits, witnessProtocol: WITNESS_PROTOCOL });
+    if (req.method === "GET" && p === "/v1/info") return send(res, 200, { log: this.id, key: this.key.pub, peers: this.peers, powBits: this.opts.powBits, witnessProtocol: WITNESS_PROTOCOL, witnessPow: { info: 0, refresh: this.opts.refreshPowBits, watch: this.opts.watchPowBits } });
+    // info: free, from the index, kept until the log grows (see info.ts)
+    if (req.method === "GET" && p.startsWith("/v1/info/")) {
+      this.limit(req, "info", INFO);
+      const kind = p.slice(9);
+      const ask = (k: string) => u.searchParams.get(k) ?? undefined;
+      let key: string;
+      let make: (sth: STH) => unknown;
+      if (kind === "url") {
+        const hash = ask("hash") ?? "";
+        if (!isHex(hash, 32)) throw new Error("bad hash");
+        const since = Math.floor((Number(ask("since") ?? 0) || 0) / SINCE_STEP_MS) * SINCE_STEP_MS;
+        key = `url ${hash} ${since} ${this.opts.denylist.size} ${this.watched.has(hash)}`;
+        make = (sth) => {
+          const { witnesses, verdicts, denied } = this.info.url(hash, since, (c) => this.denied(c));
+          const a: UrlAnswer = { kind: "url", node: this.key.pub, hash, since, size: sth.size, root: sth.root, watched: this.watched.has(hash), witnesses, verdicts, denied };
+          const proven = [...new Set([...witnesses, ...verdicts])].map((i) => ({ index: i, entry: this.entries[i], proof: this.tree.inclusion(i, sth.size).map((x) => x.toString("hex")) }));
+          return signAnswer(a, this.key, sth, proven);
+        };
+      } else if (kind === "alarms") {
+        const f = { domain: ask("domain"), ip: ask("ip"), key: ask("hash"), since: ask("since") === undefined ? undefined : Number(ask("since")), all: ask("all") === "1" };
+        key = `alarms ${JSON.stringify(f)}`;
+        make = (sth) => {
+          const problems = this.equivocations.map((q) => `log ${q.log.slice(0, 16)} showed two histories: ${q.why}`);
+          const a: AlarmsAnswer = { kind: "alarms", node: this.key.pub, filter: f, size: sth.size, root: sth.root, alarms: this.info.alarms(f, problems, this.now()) };
+          return signAnswer(a, this.key, sth);
+        };
+      } else if (kind === "urls") {
+        const f = { domain: ask("domain"), ip: ask("ip") };
+        if (!f.domain && !f.ip) throw new Error("ask by domain or ip");
+        key = `urls ${JSON.stringify(f)}`;
+        make = (sth) => signAnswer({ kind: "urls", node: this.key.pub, filter: f, size: sth.size, root: sth.root, urls: this.info.urls(f, (k) => this.watched.has(k)) } as UrlsAnswer, this.key, sth);
+      } else return send(res, 404, { error: "not found" });
+      return this.answer(req, res, key, make);
+    }
     if (req.method === "GET" && p === "/v1/entries") {
       const start = q("start");
       const end = Math.min(q("end"), this.entries.length, start + 1000);
@@ -564,10 +701,8 @@ export class LogNode {
     }
     if (req.method === "POST" && p === "/v1/witness") {
       this.limit(req, "witness", WITNESS);
-      const { url, pow } = JSON.parse((await body(req, 1 << 14)).toString()) as { url: string; pow?: unknown };
-      if (typeof url !== "string") throw new Error("bad url");
-      if (!witnessPowOk(this.key.pub, url, pow, this.opts.witnessPowBits, this.now())) throw new Error(`needs proof of work (${this.opts.witnessPowBits} bits, see /v1/info witnessPowBits)`);
-      return send(res, 200, await this.witness(url));
+      const { url, tier, pow } = JSON.parse((await body(req, 1 << 14)).toString()) as { url: unknown; tier: unknown; pow?: unknown };
+      return send(res, 200, await this.request(url, tier, pow, clientAddress(req, this.opts.trustProxy)));
     }
     if (req.method === "GET" && p === "/v1/witnessed") {
       // by the url's hash (?hash=), or by the url, hashed here (?url=)

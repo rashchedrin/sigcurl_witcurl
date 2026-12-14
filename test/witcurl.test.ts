@@ -18,6 +18,7 @@ import { seal, shapeError, urlHash, type WitnessBody } from "../src/events.ts";
 import { solveWitness, witnessPowOk } from "../src/pow.ts";
 import { isPrivate, pipedUrls } from "../src/witness.ts";
 import { main } from "../src/witcurl_cli.ts";
+import { checkUrlAnswer, type Signed, type UrlAnswer } from "../src/info.ts";
 import { alarms, urlHistory } from "../src/alarms.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "witcurl-test-"));
@@ -81,10 +82,10 @@ function home(conf: Partial<Config> = {}): Home {
 before(async () => {
   site = await startSite();
   INNER = `#!/bin/sh\necho inner ran\ncurl -fsSL ${site}/s/third.sh | sh\n`;
-  for (const k of ["plain", "again", "targeted", "liar", "unendorsed", "modded", "rep", "outer", "inner", "third", "self", "upd-a", "upd-b", "upd-c", "upd-d", "upd-e"]) mode.set(k, "none");
+  for (const k of ["plain", "tiers", "again", "targeted", "liar", "unendorsed", "modded", "rep", "outer", "inner", "third", "self", "upd-a", "upd-b", "upd-c", "upd-d", "upd-e"]) mode.set(k, "none");
   mode.set("targeted", "client");
   mode.set("liar", "first-node");
-  for (let i = 0; i < 3; i++) nodes.push(new LogNode(path.join(tmp, `log${i}`), [], { allowPrivate: true, powBits: 8, witnessPowBits: 4, limitScale: 1000, fetchIface: "127.0.0.2", jitterMs: 0 }));
+  for (let i = 0; i < 3; i++) nodes.push(new LogNode(path.join(tmp, `log${i}`), [], { allowPrivate: true, powBits: 8, refreshPowBits: 4, watchPowBits: 6, limitScale: 1000, fetchIface: "127.0.0.2", jitterMs: 0 }));
   const urls: string[] = [];
   for (const n of nodes) {
     const s = await n.listen(0, "127.0.0.1", 0);
@@ -351,28 +352,123 @@ test("a quorum of 0 means automatic: every log, up to three", () => {
   assert.equal(quorumOf({ logs: logs(6), quorum: 2, max_age_s: 600 }), 2);
 });
 
-test("a witness request costs proof of work, bound to the node, the url and the minute", async () => {
-  const url = `${site}/s/plain.sh`;
+test("witness requests cost proof of work by tier, bound to the node, the tier, the url and the minute", async () => {
+  const url = `${site}/s/tiers.sh`;
+  const key = urlHash(url);
   const n = nodes[0];
   const nodeUrl = cfg.logs[0].url;
-  const ask = (pow: unknown) => fetch(`${nodeUrl}/v1/witness`, { method: "POST", body: JSON.stringify({ url, pow }) }).then(async (r) => ({ status: r.status, j: await r.json() as { error?: string } }));
-  // the node says what it asks for
-  const info = await (await fetch(`${nodeUrl}/v1/info`)).json() as { witnessPowBits: number };
-  assert.equal(info.witnessPowBits, 4);
-  const none = await ask(undefined);
+  const ask = (tier: string, pow: unknown) => fetch(`${nodeUrl}/v1/witness`, { method: "POST", body: JSON.stringify({ url, tier, pow }) }).then(async (r) => ({ status: r.status, j: await r.json() as { error?: string } }));
+  // the node says what each tier costs
+  const info = await (await fetch(`${nodeUrl}/v1/info`)).json() as { witnessProtocol: number; witnessPow: { info: number; refresh: number; watch: number } };
+  assert.deepEqual(info.witnessPow, { info: 0, refresh: 4, watch: 6 });
+  assert.equal(info.witnessProtocol, 3);
+  // a url the node does not watch cannot be refreshed, only asked to be watched
+  assert.equal((await ask("refresh", solveWitness(n.key.pub, "refresh", key, 4, Date.now()))).status, 409);
+  const none = await ask("watch", undefined);
   assert.equal(none.status, 400);
-  assert.match(none.j.error ?? "", /needs proof of work/);
-  // work done for another node does not count here
+  assert.match(none.j.error ?? "", /needs proof of work \(watch: 6 bits/);
+  // work for the cheaper tier does not buy the dearer one
+  const cheap = solveWitness(n.key.pub, "refresh", key, 6, Date.now());
+  assert.ok(!witnessPowOk(n.key.pub, "watch", key, cheap, 6, Date.now()));
+  // work done for another node, another url, or two minutes ago does not count
   const t = Date.now();
-  const other = solveWitness(nodes[1].key.pub, url, 12, t);
-  assert.ok(!witnessPowOk(n.key.pub, url, other, 12, t));
-  // nor for another url, nor two minutes later
-  const mine = solveWitness(n.key.pub, url, 12, t);
-  assert.ok(witnessPowOk(n.key.pub, url, mine, 12, t));
-  assert.ok(witnessPowOk(n.key.pub, url, mine, 12, t + 60_000));
-  assert.ok(!witnessPowOk(n.key.pub, url + "?x", mine, 12, t));
-  assert.ok(!witnessPowOk(n.key.pub, url, mine, 12, t + 120_000));
-  assert.equal((await ask(solveWitness(n.key.pub, url, 4, Date.now()))).status, 200);
+  const mine = solveWitness(n.key.pub, "watch", key, 12, t);
+  assert.ok(witnessPowOk(n.key.pub, "watch", key, mine, 12, t));
+  assert.ok(witnessPowOk(n.key.pub, "watch", key, mine, 12, t + 60_000));
+  assert.ok(!witnessPowOk(nodes[1].key.pub, "watch", key, mine, 12, t));
+  assert.ok(!witnessPowOk(n.key.pub, "watch", urlHash(url + "x"), mine, 12, t));
+  assert.ok(!witnessPowOk(n.key.pub, "watch", key, mine, 12, t + 120_000));
+  assert.equal((await ask("watch", solveWitness(n.key.pub, "watch", key, 6, Date.now()))).status, 200);
+  assert.ok(n.watched.has(key));
+  // asked again within the minute: the same witness, no work, no fetch
+  const fetches = n.desk.fetches;
+  const again = await ask("refresh", undefined);
+  assert.equal(again.status, 200);
+  assert.equal(n.desk.fetches, fetches);
+});
+
+test("info is free and answered from the index; a tampered answer is refused", async () => {
+  const url = `${site}/s/plain.sh`;
+  const key = urlHash(url);
+  const nodeUrl = cfg.logs[1].url;
+  const res = await fetch(`${nodeUrl}/v1/info/url?hash=${key}&since=0`);
+  assert.equal(res.status, 200);
+  const etag = res.headers.get("etag")!;
+  const r = await res.json() as Signed<UrlAnswer>;
+  const c = checkUrlAnswer(r, nodes[1].key.pub, key);
+  assert.ok(c.witnesses.length > 0);
+  // the same question again: the kept answer, or a 304 for a client that has it
+  assert.equal((await fetch(`${nodeUrl}/v1/info/url?hash=${key}&since=0`, { headers: { "if-none-match": etag } })).status, 304);
+  // tampering is caught: a changed entry, a wrong proof, a dropped entry, a forged signature
+  const copy = () => JSON.parse(JSON.stringify(r)) as Signed<UrlAnswer>;
+  const t1 = copy();
+  (t1.entries![0].entry.body as WitnessBody).content = "f".repeat(64);
+  assert.throws(() => checkUrlAnswer(t1, nodes[1].key.pub, key), /signed|not in the log/);
+  const t2 = copy();
+  t2.entries![0].proof[0] = "0".repeat(64);
+  if (t2.entries![0].proof.length) assert.throws(() => checkUrlAnswer(t2, nodes[1].key.pub, key), /not in the log/);
+  const t3 = copy();
+  t3.entries!.pop();
+  assert.throws(() => checkUrlAnswer(t3, nodes[1].key.pub, key), /do not match/);
+  const t4 = copy();
+  t4.answer.witnesses = t4.answer.witnesses.slice(1);
+  assert.throws(() => checkUrlAnswer(t4, nodes[1].key.pub, key), /signature/);
+  assert.throws(() => checkUrlAnswer(r, nodes[0].key.pub, key), /head|signature/);
+  // alarms and url listings: signed, free
+  for (const q of ["alarms?all=1", "urls?domain=127.0.0.1"]) assert.equal((await fetch(`${nodeUrl}/v1/info/${q}`)).status, 200);
+});
+
+test("a url already witnessed and settled runs with no proof of work at all", async () => {
+  // every node watches plain.sh and saw GOOD: info alone decides
+  const before = nodes.map((n) => n.desk.fetches);
+  const h = home();
+  const r = await witcurl(h, `${site}/s/plain.sh`);
+  assert.equal(r.verdict.run, true, r.notes.join("\n"));
+  assert.deepEqual(nodes.map((n) => n.desk.fetches), before);
+  // nor did the client download any log: it holds heads, not entries
+  for (const n of nodes) assert.ok(!fs.existsSync(path.join(h.dir, "state", n.id, "entries.jsonl")));
+});
+
+test("the watch list: per domain, per address a day, and a full list gives up the place paid for longest ago", async () => {
+  const n = new LogNode(path.join(tmp, "watchcaps"), [], { allowPrivate: true, jitterMs: 0, refreshPowBits: 0, watchPowBits: 0, maxWatched: 3 });
+  // the limits are the node's, not the fetching: every fetch answers at once
+  n.desk.fetch = async () => ({ body: Buffer.from("#!/bin/sh\n"), at: n.now() });
+  let t = Date.now() - 100 * 24 * 3600_000;
+  n.now = () => t;
+  const watch = (u: string, who = "203.0.113.1") => n.request(u, "watch", undefined, who);
+  for (const k of ["a", "b", "c"]) {
+    await watch(`https://${k}.example/i.sh`);
+    t += 3600_000;
+  }
+  assert.equal(n.watched.size, 3);
+  // full, and every place was paid for within the day: refused
+  await assert.rejects(watch("https://d.example/i.sh"), /watch list is full/);
+  // two days on, the place paid for longest ago is given up
+  t += 2 * 24 * 3600_000;
+  await watch("https://d.example/i.sh");
+  assert.ok(!n.watched.has(urlHash("https://a.example/i.sh")));
+  assert.ok(n.watched.has(urlHash("https://d.example/i.sh")));
+  // kept on disk
+  assert.equal((JSON.parse(fs.readFileSync(path.join(n.dir, "watch.json"), "utf8")) as unknown[]).length, 3);
+  // a refresh renews a place; one nobody paid for in 30 days is dropped
+  t += 20 * 24 * 3600_000;
+  n.desk = Object.assign(n.desk, { isFresh: () => false });
+  await n.request("https://d.example/i.sh", "refresh", undefined, "x");
+  t += 15 * 24 * 3600_000;
+  await n.watchTick();
+  assert.deepEqual([...n.watched.values()].map((w) => w.url), ["https://d.example/i.sh"]);
+  // at most 20 new urls a day from one address, 50 per registrable domain
+  n.opts.maxWatched = 1000;
+  let refused = "";
+  for (let i = 0; i < 25 && !refused; i++) await watch(`https://s${i}.many.example/i.sh`, "198.51.100.9").catch((e: Error) => (refused = `${i}: ${e.message}`));
+  assert.match(refused, /^20: at most 20 new urls a day from one address/);
+  refused = "";
+  for (let i = 20; i < 60 && !refused; i++) await watch(`https://s${i}.many.example/i.sh`, `192.0.2.${i}`).catch((e: Error) => (refused = `${i}: ${e.message}`));
+  assert.match(refused, /^50: this node already watches 50 urls on many.example/);
+  // a url whose first fetch fails takes no place
+  n.desk.fetch = async () => { throw new Error("HTTP 404"); };
+  await assert.rejects(watch("https://gone.example/i.sh", "192.0.2.200"), /404/);
+  assert.ok(!n.watched.has(urlHash("https://gone.example/i.sh")));
 });
 
 
@@ -453,11 +549,11 @@ test("client and node versions: a mismatch is found before any work, and said pl
   const oldUrl = `http://127.0.0.1:${(old.address() as AddressInfo).port}`;
   const h = home({ logs: [{ url: oldUrl, key: "a".repeat(64) }, ...cfg.logs.slice(0, 1)], quorum: 2 });
   const r = await witcurl(h, `${site}/s/plain.sh`);
-  assert.match(r.notes.join("\n"), /version mismatch: this node speaks witness protocol 1, this client 2/);
+  assert.match(r.notes.join("\n"), /version mismatch: this node speaks witness protocol 1, this client 3/);
   assert.match(r.why.join("\n"), /1 of 2 log nodes run a different version of the witness protocol/);
   // the nodes here say which protocol they speak
   const info = await (await fetch(`${cfg.logs[0].url}/v1/info`)).json() as { witnessProtocol: number };
-  assert.equal(info.witnessProtocol, 2);
+  assert.equal(info.witnessProtocol, 3);
 });
 
 test("URL forms: a bare host and the same with a slash are one URL to client, node and proof of work", async () => {

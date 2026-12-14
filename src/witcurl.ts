@@ -14,12 +14,12 @@ import * as path from "node:path";
 import { sha256hex } from "./crypto.ts";
 import { nodeFetch } from "./tls.ts";
 import * as Core from "./core.ts";
-import { gossip, quorumOf, readCapped, syncLog, type Home, type View } from "./client.ts";
-import { entryBytes, normUrl, sigOk, unwitnessable, urlHash, witnessKey, witnessOrigin, type Envelope, type WitnessBody } from "./events.ts";
-import * as M from "./merkle.ts";
-import { guardedGet, MAX_PAGE, pipedUrls, WINDOW_MS } from "./witness.ts";
+import { checkHead, getJson, quorumOf, readCapped, syncLog, type Home, type LogConf, type View } from "./client.ts";
+import { normUrl, sigOk, unwitnessable, urlHash, witnessKey, witnessOrigin, type Envelope, type WitnessBody } from "./events.ts";
+import { checkUrlAnswer, type Signed, type UrlAnswer } from "./info.ts";
+import { guardedGet, MAX_PAGE, pipedUrls } from "./witness.ts";
 import { moderation, type Mark } from "./moderation.ts";
-import { solveWitness, WITNESS_PROTOCOL } from "./pow.ts";
+import { solveWitness, witnessPrefix, WITNESS_PROTOCOL, type Tier, type WitnessPow } from "./pow.ts";
 
 export type Witness = { node: string; w: Envelope; content: string };
 
@@ -39,7 +39,13 @@ export type WitcurlResult = {
   why: string[]; // a refusal, in plain words, and what to try
 };
 
-export type WitcurlOpts = { minReputation?: number; now?: number; keep?: boolean; acceptFresh?: boolean };
+// onWait: told when a step will take a while (the proof of work to have a
+// node watch a new url)
+export type WitcurlOpts = { minReputation?: number; now?: number; keep?: boolean; acceptFresh?: boolean; onWait?: (msg: string) => void };
+
+// how far back info answers go: a week of a url's history is enough to see
+// what it served lately, and whether the version we got has settled
+export const HISTORY_MS = 7 * 24 * 3600_000;
 
 export const DEFAULT_SETTLE_S = 3600;
 // an older version still seen up to the settling time after the new one
@@ -95,56 +101,56 @@ export async function witcurl(home: Home, url: string, opts: WitcurlOpts = {}): 
   const { body } = await guardedGet(url, { allowPrivate: true, proxyEnv: true });
   const own = sha256hex(body);
 
-  // every node fetches it too, and signs and logs what it saw
-  const witnesses: Witness[] = [];
+  // 1. info, for free: what every node has seen at this url this week, each
+  //    answer checked against the node's signed head by inclusion proofs
+  const ask = () => Promise.all(cfg.logs.map((l) => askUrl(home, l, key, now - HISTORY_MS, cfg.max_age_s)));
+  let answers = await ask();
   const failed: { node: string; why: string }[] = [];
-  await Promise.all(cfg.logs.map(async (l) => {
-    try {
-      // proof of work, if the node asks for it (older nodes do not)
-      type Info = { witnessPowBits?: number; witnessProtocol?: number };
-      const info = await nodeFetch(`${l.url}/v1/info`, { signal: AbortSignal.timeout(15_000) }).then(async (r) => JSON.parse((await readCapped(r, 1 << 16)).toString()) as Info).catch(() => ({} as Info));
-      // a node that asks for work but names no protocol runs protocol 1
-      const proto = info.witnessProtocol ?? (info.witnessPowBits ? 1 : undefined);
-      if (proto !== undefined && proto !== WITNESS_PROTOCOL) throw new Error(`version mismatch: this node speaks witness protocol ${proto}, this client ${WITNESS_PROTOCOL}`);
-      const bits = Math.min(info.witnessPowBits ?? 0, 28);
-      const pow = bits > 0 ? solveWitness(l.key, url, bits, Date.now()) : undefined;
-      const { witness: w } = await post<{ witness: Envelope }>(`${l.url}/v1/witness`, { url, pow });
-      const b = w.body as WitnessBody;
-      if (b.kind !== "witness" || witnessKey(b) !== key || b.signer !== l.key || !sigOk(w)) return void notes.push(`${l.url}: bad witness`);
-      if (Math.abs(now - b.time) > 2 * WINDOW_MS + 60_000) return void notes.push(`${l.url}: stale witness`);
-      witnesses.push({ node: l.url, w, content: b.content });
-    } catch (err) {
-      notes.push(`${l.url}: ${(err as Error).message}`);
-      failed.push({ node: l.url, why: (err as Error).message });
-    }
-  }));
-
-  // the network keeps everyone's testimony: cross-log every witness
-  for (const { w } of witnesses) {
-    for (const l of cfg.logs) {
-      await post(`${l.url}/v1/submit`, w).catch(() => undefined);
-    }
+  // 2. a node whose latest witness is not what we got (a new version, or
+  //    bytes aimed at us) is asked to look now: a refresh if it watches the
+  //    url, else a request to watch it, each with its proof of work
+  const latestOf = (as: typeof answers) => latestWitnesses(as, cfg.logs);
+  const stale = cfg.logs.filter((l) => {
+    const a = answers.find((x) => x.conf === l)!;
+    return a.ok && !a.denied.includes(own) && latestOf(answers).get(l.key)?.content !== own;
+  });
+  if (stale.length) {
+    const fresh = await Promise.all(stale.map(async (l) => {
+      const a = answers.find((x) => x.conf === l)!;
+      const tier: Tier = a.watched ? "refresh" : "watch";
+      try {
+        const bits = Math.min(a.pow?.[tier] ?? 0, 28);
+        if (tier === "watch" && bits >= 18) opts.onWait?.(`${l.url}: first time this node is asked about this url; proof of work (${bits} bits, a few seconds)`);
+        const pow = bits > 0 ? await solveAsync(l.key, tier, key, bits) : undefined;
+        const { witness: w } = await post<{ witness: Envelope }>(`${l.url}/v1/witness`, { url, tier, pow });
+        return w;
+      } catch (err) {
+        notes.push(`${l.url}: ${(err as Error).message}`);
+        failed.push({ node: l.url, why: (err as Error).message });
+        return null;
+      }
+    }));
+    // the network keeps everyone's testimony: cross-log every new witness
+    for (const w of fresh) if (w) for (const l of cfg.logs) await post(`${l.url}/v1/submit`, w).catch(() => undefined);
+    answers = await ask();
   }
-
-  // check the testimony is in the logs, by full mirror and Merkle proofs
-  const views = await Promise.all(cfg.logs.map((l) => syncLog(home, l, cfg.max_age_s, now)));
-  for (const v of views) if (!v.ok) notes.push(`log ${v.conf.url}: ${v.why}`);
-  const problems = await gossip(views);
-  notes.push(...problems);
-  let logged = 0;
-  for (const { node, w } of witnesses) {
-    const v = views.find((x) => x.conf.url === node);
-    if (!v?.ok || problems.some((p) => p.includes(node))) continue;
-    const index = v.entries.findIndex((e) => e.sig === w.sig);
-    if (index < 0) continue;
-    try {
-      const r = await nodeFetch(`${node}/v1/proof/inclusion?index=${index}&size=${v.sth!.size}`, { signal: AbortSignal.timeout(15_000) });
-      const { proof } = JSON.parse((await readCapped(r, 64 << 20)).toString()) as { proof: string[] };
-      if (M.verifyInclusion(index, v.sth!.size, M.leafHash(entryBytes(w)), proof.map((x) => Buffer.from(x, "hex")), Buffer.from(v.sth!.root, "hex"))) logged++;
-    } catch {
-      // not provably logged
-    }
+  for (const a of answers) if (a.ok && a.denied.includes(own)) {
+    notes.push(`${a.conf.url}: this content is on this log's denylist; not witnessed`);
+    failed.push({ node: a.conf.url, why: "denylist" });
   }
+  for (const a of answers) if (!a.ok) {
+    notes.push(`${a.conf.url}: ${a.why}`);
+    if (!failed.some((f) => f.node === a.conf.url)) failed.push({ node: a.conf.url, why: a.why });
+  }
+  // every node's latest witness, as its node's own log proves it
+  const latest = latestOf(answers);
+  const witnesses: Witness[] = cfg.logs.flatMap((l) => {
+    const w = latest.get(l.key);
+    return w ? [{ node: l.url, w: w.e, content: w.content }] : [];
+  });
+  const logged = witnesses.length;
+  // pseudo-views of what the answers prove, for the parts that read views
+  const views = answers.filter((a) => a.ok).map((a) => ({ conf: a.conf, id: a.conf.key, ok: true, why: "", entries: [...a.witnesses, ...a.verdicts], leaves: [] }) as View);
 
   // name each distinct hash by a small id, ours 0
   const ids = new Map<string, number>([[own, 0]]);
@@ -161,11 +167,13 @@ export async function witcurl(home: Home, url: string, opts: WitcurlOpts = {}): 
   }
 
   // moderators: marks on these bytes, from anyone; only trusted ones count
-  const { marks, flagged: isFlagged } = moderation(home, views.filter((v) => v.ok), own, opts.minReputation);
+  // (reputation needs every rating in the logs: only then a full mirror)
+  const modViews = opts.minReputation === undefined ? views : (await Promise.all(cfg.logs.map((l) => syncLog(home, l, cfg.max_age_s, now)))).filter((v) => v.ok);
+  const { marks, flagged: isFlagged } = moderation(home, modViews, own, opts.minReputation);
 
   // updates versus swaps: what every node has seen at this URL, over time
   const settleMs = (cfg.settle_s ?? DEFAULT_SETTLE_S) * 1000;
-  const obs = history(views.filter((v) => v.ok), url, cfg.logs.map((l) => l.key));
+  const obs = history(views, url, cfg.logs.map((l) => l.key));
   const q = quorumOf(cfg);
   const obsIds = anchored(obs, own, q).map((o) => ({ hash: idOf(o.content), time: o.time }));
   // the clock at decision time: the witnesses just made count as seen
@@ -299,4 +307,81 @@ export async function prove(home: Home, data: Buffer): Promise<{ content: string
 // a url the client does not know, as the log has it: its origin and hash
 export function hashedUrl(b: WitnessBody): string {
   return `${witnessOrigin(b)}/<path sha256 ${witnessKey(b).slice(0, 16)}>`;
+}
+
+// Asking nodes
+// ------------
+
+export type NodeInfo = { witnessProtocol?: number; witnessPowBits?: number; witnessPow?: Partial<Record<Tier | "info", number>> };
+
+// a node's /v1/info, and whether it speaks our witness protocol
+export async function nodeInfo(l: LogConf): Promise<NodeInfo> {
+  const info = await getJson<NodeInfo>(`${l.url}/v1/info`);
+  // a node that names no protocol but asks for work runs protocol 1
+  const proto = info.witnessProtocol ?? (info.witnessPowBits ? 1 : undefined);
+  if (proto !== WITNESS_PROTOCOL) throw new Error(`version mismatch: this node speaks witness protocol ${proto ?? "unknown"}, this client ${WITNESS_PROTOCOL}`);
+  return info;
+}
+
+export type UrlInfo = { conf: LogConf; ok: boolean; why: string; watched: boolean; witnesses: Envelope[]; verdicts: Envelope[]; denied: string[]; pow?: NodeInfo["witnessPow"] };
+
+// one node's free answer about a url (by its hash), checked: the head
+// against the last one we saw, the answer's signature, and every entry by
+// its inclusion proof
+export async function askUrl(home: Home, l: LogConf, key: string, since: number, maxAgeS: number): Promise<UrlInfo> {
+  const none: UrlInfo = { conf: l, ok: false, why: "", watched: false, witnesses: [], verdicts: [], denied: [] };
+  try {
+    const info = await nodeInfo(l);
+    const r = await getJson<Signed<UrlAnswer>>(`${l.url}/v1/info/url?hash=${key}&since=${since}`);
+    const c = checkUrlAnswer(r, l.key, key);
+    const bad = await checkHead(home, l, r.sth, maxAgeS);
+    if (bad) return { ...none, why: bad };
+    return { conf: l, ok: true, why: "", watched: c.answer.watched, witnesses: c.witnesses.filter((w) => (w.body as WitnessBody).time >= since), verdicts: c.verdicts, denied: c.answer.denied ?? [], pow: info.witnessPow };
+  } catch (err) {
+    return { ...none, why: (err as Error).message };
+  }
+}
+
+// each configured node's latest witness, from all the answers together (a
+// node's witnesses are cross-logged, so any node's answer may prove them);
+// a node that refuses to vouch for those bytes (its denylist) has none
+export function latestWitnesses(answers: UrlInfo[], logs: LogConf[]): Map<string, { e: Envelope; content: string; time: number }> {
+  const out = new Map<string, { e: Envelope; content: string; time: number }>();
+  const keys = new Set(logs.map((l) => l.key));
+  const denies = (signer: string, content: string) => answers.some((a) => a.conf.key === signer && a.denied.includes(content));
+  for (const a of answers) {
+    for (const e of a.witnesses) {
+      const b = e.body as WitnessBody;
+      if (!keys.has(b.signer) || denies(b.signer, b.content)) continue;
+      const cur = out.get(b.signer);
+      if (!cur || b.time > cur.time) out.set(b.signer, { e, content: b.content, time: b.time });
+    }
+  }
+  return out;
+}
+
+// the work for a watch request takes seconds: done off the main thread, one
+// worker per node, so asking several nodes takes as long as asking one
+const SOLVER = `
+const { parentPort, workerData: d } = require("node:worker_threads");
+const { createHash } = require("node:crypto");
+const pre = createHash("sha256").update(d.prefix);
+const zero = (h) => { let n = 0; for (const b of h) { if (b === 0) { n += 8; continue; } return n + Math.clz32(b) - 24; } return n; };
+for (let i = 0; ; i++) { const nonce = i.toString(16); if (zero(pre.copy().update(nonce).digest()) >= d.bits) { parentPort.postMessage(nonce); break; } }
+`;
+
+export async function solveAsync(node: string, tier: Tier, key: string, bits: number): Promise<WitnessPow> {
+  const now = Date.now();
+  if (bits < 18) return solveWitness(node, tier, key, bits, now);
+  const { Worker } = await import("node:worker_threads");
+  const minute = Math.floor(now / 60_000);
+  const nonce = await new Promise<string>((ok, fail) => {
+    const w = new Worker(SOLVER, { eval: true, workerData: { prefix: witnessPrefix(node, tier, key, minute), bits } });
+    w.once("message", (n: string) => {
+      ok(n);
+      void w.terminate();
+    });
+    w.once("error", fail);
+  });
+  return { minute, nonce };
 }

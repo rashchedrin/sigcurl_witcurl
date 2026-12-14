@@ -239,6 +239,12 @@ export class WitnessDesk {
     if (!this.limiter.take(`ip:${addr}`, { budget: IP_PER_HOUR, windowMs: 3600_000 })) throw new Error(`rate limit for address ${addr}`);
   }
 
+  // fetched (or being fetched) within the window: asking again costs nothing
+  isFresh(url: string): boolean {
+    const r = this.recent.get(url);
+    return !!r && this.now() - r.at < WINDOW_MS;
+  }
+
   // the bytes at url, fetched at most once per window by this node
   // ip: the address the bytes came from (the last hop), unless fetched through a proxy
   async fetch(url: string): Promise<{ body: Buffer; at: number; ip?: string }> {

@@ -2,6 +2,8 @@
 // per new identity, verdict or rating costs an honest user nothing and
 // makes flooding the logs with millions of them expensive.
 
+import { createHash } from "node:crypto";
+
 import { canonical, sha256, type Json } from "./crypto.ts";
 import type { Envelope } from "./events.ts";
 
@@ -41,35 +43,47 @@ export function needsPow(e: Envelope): boolean {
   return (b.kind === "key" && b.op === "genesis") || b.kind === "verdict" || b.kind === "rating";
 }
 
-// Proof of work for a witness request. One request makes a node fetch from
-// someone else's site, so it is paid for per node: the work is bound to the
-// node's key, the url and the minute, and cannot be reused on
-// another node or later. Asking N nodes costs N times the work.
-export const DEFAULT_WITNESS_POW_BITS = 16;
+// Proof of work for witness requests, in three tiers (DESIGN.md, "What a
+// request costs"):
+//   info     free: answered from the node's index, nothing is fetched
+//   refresh  a URL the node already watches, fetched again now: a little
+//            work, enough to cost the client more than the fetch costs the
+//            node; asked again within a minute, it is answered from cache,
+//            for free
+//   watch    a URL the node does not watch yet: more work, since it takes
+//            one of a limited number of places on the node's watch list
+// The work is bound to the node's key, the tier, the url's hash and the
+// minute: work done for one node is no use on another, so asking N nodes
+// costs N times the work, and it cannot be saved up or reused.
+export type Tier = "refresh" | "watch";
+export const DEFAULT_REFRESH_POW_BITS = 16;
+export const DEFAULT_WATCH_POW_BITS = 20;
+export type WitnessPow = { minute: number; nonce: string };
 // the witness protocol: nodes say it in /v1/info, so a client and a node
 // that differ find out before any work is wasted (1: the work also bound an
-// endorsement page, and the log held the url; 2: no page, url hashed)
-export const WITNESS_PROTOCOL = 2;
-export type WitnessPow = { minute: number; nonce: string };
+// endorsement page; 2: one tier, the url in clear; 3: three tiers, the url's
+// hash, info answers)
+export const WITNESS_PROTOCOL = 3;
 
-function witnessWork(node: string, url: string, minute: number, nonce: string): Buffer {
-  return sha256(`sigcurl-witness-pow-v2\n${node}\n${url}\n${minute}\n${nonce}`);
+export function witnessPrefix(node: string, tier: Tier, urlHash: string, minute: number): string {
+  return `sigcurl-witness-pow-v3\n${node}\n${tier}\n${urlHash}\n${minute}\n`;
 }
 
 // the current minute or the one before, so a request made at :59 still counts
-export function witnessPowOk(node: string, url: string, pow: unknown, bits: number, now: number): boolean {
+export function witnessPowOk(node: string, tier: Tier, urlHash: string, pow: unknown, bits: number, now: number): boolean {
   if (bits <= 0) return true;
   const p = pow as WitnessPow | undefined;
   if (!p || typeof p !== "object" || typeof p.nonce !== "string" || p.nonce.length > 64 || !Number.isInteger(p.minute)) return false;
   const m = Math.floor(now / 60_000);
   if (p.minute !== m && p.minute !== m - 1) return false;
-  return zeroBits(witnessWork(node, url, p.minute, p.nonce)) >= bits;
+  return zeroBits(sha256(witnessPrefix(node, tier, urlHash, p.minute) + p.nonce)) >= bits;
 }
 
-export function solveWitness(node: string, url: string, bits: number, now: number): WitnessPow {
+export function solveWitness(node: string, tier: Tier, urlHash: string, bits: number, now: number): WitnessPow {
   const minute = Math.floor(now / 60_000);
+  const pre = createHash("sha256").update(witnessPrefix(node, tier, urlHash, minute));
   for (let i = 0; ; i++) {
     const nonce = i.toString(16);
-    if (zeroBits(witnessWork(node, url, minute, nonce)) >= bits) return { minute, nonce };
+    if (zeroBits(pre.copy().update(nonce).digest()) >= bits) return { minute, nonce };
   }
 }

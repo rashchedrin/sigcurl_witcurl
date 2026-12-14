@@ -109,7 +109,7 @@ export async function readCapped(r: Response, max: number): Promise<Buffer> {
   return Buffer.concat(parts);
 }
 
-async function getJson<T>(url: string): Promise<T> {
+export async function getJson<T>(url: string): Promise<T> {
   const r = await nodeFetch(url, { signal: AbortSignal.timeout(30_000) });
   if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
   return JSON.parse((await readCapped(r, 64 << 20)).toString()) as T;
@@ -127,6 +127,27 @@ export type View = {
   entries: Envelope[];
   leaves: Buffer[];
 };
+
+// a log's new head against the last one this client saw: signed, fresh,
+// never shrinking, never two roots for one size, and consistent with the
+// last (by a consistency proof). On success it becomes the last one seen.
+// Answers read from the head (info.ts) need no more than this.
+export async function checkHead(home: Home, conf: LogConf, s: STH, maxAgeS: number, now = Date.now()): Promise<string | null> {
+  if (!sthOk(s, conf.key)) return "tree head signature does not verify";
+  if (now - s.time > maxAgeS * 1000) return `tree head is stale (${Math.round((now - s.time) / 1000)}s old): frozen log?`;
+  if (s.time > now + 300_000) return "tree head is from the future";
+  const old = home.lastSTH(s.log);
+  if (old) {
+    if (s.size < old.size) return `log shrank from ${old.size} to ${s.size}: rollback`;
+    if (s.size === old.size && s.root !== old.root) return "same size, different root: equivocation";
+    if (s.size > old.size && old.size > 0) {
+      const { proof } = await getJson<{ proof: string[] }>(`${conf.url}/v1/proof/consistency?first=${old.size}&second=${s.size}`);
+      if (!M.verifyConsistency(old.size, s.size, Buffer.from(old.root, "hex"), Buffer.from(s.root, "hex"), proof.map((x) => Buffer.from(x, "hex")))) return "new head is not consistent with the last one: history rewritten";
+    }
+  }
+  if (!old || s.size >= old.size) home.setSTH(s);
+  return null;
+}
 
 export async function syncLog(home: Home, conf: LogConf, maxAgeS: number, now = Date.now()): Promise<View> {
   const id = keyId(conf.key);

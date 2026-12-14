@@ -145,7 +145,8 @@ async function get1(u: URL, o: FetchOpts): Promise<{ status: number; location?: 
 export function endorses(page: string, url: string): boolean {
   const u = new URL(url);
   const forms = new Set([url, u.href, u.host + u.pathname + u.search, u.pathname + u.search].filter((s) => s.length > 1));
-  const lines = page.slice(0, MAX_PAGE).replace(/<[^>]*>/g, " ").replace(/&amp;/g, "&").replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"').split(/\n/);
+  // block tags end a line: minified pages put everything on one line
+  const lines = page.slice(0, MAX_PAGE).replace(/<\/?(p|div|pre|code|li|br|tr|td|h[1-6]|button|section|article|header|footer|main|nav|table|blockquote|script|style)\b[^>]*>/gi, "\n").replace(/<[^>]*>/g, " ").replace(/&amp;/g, "&").replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"').split(/\n/);
   const pipe = /\|\s*(sudo\s+(-\S+\s+)*)?(env\s+\S+\s+)*(sh|bash|zsh|dash|ksh)\b/;
   return lines.some((l) => l.length <= 4096 && pipe.test(l) && /\b(curl|wget|fetch)\b/.test(l) && [...forms].some((f) => l.includes(f)));
 }

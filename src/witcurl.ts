@@ -33,6 +33,9 @@ export type WitcurlResult = {
   marks: Mark[];
   verdict: Core.LVerdict;
   notes: string[];
+  quorum: number;
+  failed: { node: string; why: string }[]; // nodes that gave no witness, and why
+  why: string[]; // a refusal, in plain words, and what to try
 };
 
 export type WitcurlOpts = { page?: string; minReputation?: number; now?: number; keep?: boolean; acceptFresh?: boolean };
@@ -62,6 +65,7 @@ export async function witcurl(home: Home, url: string, opts: WitcurlOpts = {}): 
 
   // every node fetches it too, and signs and logs what it saw
   const witnesses: Witness[] = [];
+  const failed: { node: string; why: string }[] = [];
   await Promise.all(cfg.logs.map(async (l) => {
     try {
       const { witness: w } = await post<{ witness: Envelope }>(`${l.url}/v1/witness`, { url, page: opts.page });
@@ -71,6 +75,7 @@ export async function witcurl(home: Home, url: string, opts: WitcurlOpts = {}): 
       witnesses.push({ node: l.url, w, content: b.content });
     } catch (err) {
       notes.push(`${l.url}: ${(err as Error).message}`);
+      failed.push({ node: l.url, why: (err as Error).message });
     }
   }));
 
@@ -133,7 +138,35 @@ export async function witcurl(home: Home, url: string, opts: WitcurlOpts = {}): 
   }
 
   const verdict = Core.witcurlDecide(0, ws, q, logged >= q, isFlagged, isSettled);
-  return { url, own, body, witnesses, logged, marks, verdict, notes };
+  const why = verdict.run ? [] : whyRefused(verdict.code, url, opts.page, q, witnesses.length, logged, cfg.logs.length, failed);
+  return { url, own, body, witnesses, logged, marks, verdict, notes, quorum: q, failed, why };
+}
+
+// a refusal for want of witnesses, in plain words: the nodes' reasons grouped,
+// each with what to try
+export function whyRefused(code: number, url: string, page: string | undefined, quorum: number, got: number, logged: number, total: number, failed: { why: string }[]): string[] {
+  if (code !== 2 && code !== 3) return [];
+  const out = [code === 2 ? `needs ${quorum} witness(es), got ${got} from ${total} log node(s)` : `needs ${quorum} provably logged witness(es), got ${logged}`];
+  const groups = new Map<string, number>();
+  for (const f of failed) {
+    const kind = /does not tell users/.test(f.why) ? "endorse" : /denylist/.test(f.why) ? "deny" : /rate limit|budget|busy/.test(f.why) ? "busy" : /HTTP \d|own host|redirect|too large|curl/.test(f.why) ? "site" : "reach";
+    groups.set(kind, (groups.get(kind) ?? 0) + 1);
+  }
+  const n = (k: string) => (groups.get(k) === total ? (total === 1 ? "the log node" : `all ${total} log nodes`) : `${groups.get(k)} of ${total} log nodes`);
+  const u = new URL(url);
+  if (groups.has("endorse")) {
+    const where = page ?? `${u.protocol}//${u.host}/`;
+    out.push(`why: ${n("endorse")} refused to fetch it. A node fetches a script only if the script's own site tells people to pipe it into a shell, and ${where} has no line like \`curl ${url} | sh\`.`);
+    out.push(page
+      ? `try: another page on ${u.host} that shows the command: witcurl ${url} --page <that page>`
+      : `try: find the page on ${u.host} that shows the \`curl ... | sh\` command (install or download instructions) and name it: witcurl ${url} --page ${u.protocol}//${u.host}/<that page>`);
+  }
+  if (groups.has("deny")) out.push(`why: ${n("deny")} keep this URL on a denylist: an operator blocked it.`);
+  if (groups.has("busy")) out.push(`why: ${n("busy")} hit a rate limit or are busy. try: again in a few minutes.`);
+  if (groups.has("site")) out.push(`why: ${n("site")} could not fetch it from ${u.host} (see the notes above).`);
+  if (groups.has("reach")) out.push(`why: ${n("reach")} did not answer (see the notes above). try: again later, or lower the quorum: sigcurl quorum <n>`);
+  if (code === 3) out.push("why: the witnesses are not yet in the logs' signed trees. try: again in a minute.");
+  return out;
 }
 
 

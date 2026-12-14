@@ -139,6 +139,12 @@ test("nodes refuse URLs the site does not tell people to pipe into a shell", asy
   const r = await witcurl(home(), `${site}/s/unendorsed.sh`);
   assert.equal(r.verdict.run === false && r.verdict.code, 2);
   assert.match(r.notes.join("\n"), /does not tell users/);
+  // the refusal says why, and what to try
+  const why = r.why.join("\n");
+  assert.match(why, /needs 2 witness\(es\), got 0 from 3 log node/);
+  assert.match(why, /all 3 log nodes refused to fetch it/);
+  assert.match(why, new RegExp(`${site}/ has no line like`));
+  assert.match(why, /--page/);
   // naming the page that does recommend it, on the same host, works
   const r2 = await witcurl(home(), `${site}/s/unendorsed.sh`, { page: `${site}/docs` });
   assert.equal(r2.verdict.run, true, r2.notes.join("\n"));
@@ -195,6 +201,10 @@ test("endorsement detection", () => {
   assert.ok(endorses("wget -qO- https://get.example.com/install.sh|sh", u));
   assert.ok(!endorses("download https://get.example.com/install.sh and read it", u));
   assert.ok(!endorses("curl https://get.example.com/other.sh | sh", u));
+  // a minified page is one long line; its code blocks still count
+  const pad = "<div>" + "x".repeat(5000) + "</div>";
+  assert.ok(endorses(`${pad}<code data-lang="bash">curl -fsSL https://get.example.com/install.sh | sh</code>${pad}`, u));
+  assert.ok(endorses(`<pre><span>curl</span> -fsSL <span>https://get.example.com/install.sh</span> | sh</pre>`, u));
 });
 
 test("recursive: a nested curl | sh inside a witnessed script goes through witcurl too", async () => {

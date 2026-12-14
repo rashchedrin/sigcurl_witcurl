@@ -81,6 +81,7 @@ function report(r: WitcurlResult): void {
   for (const m of r.marks) console.error(`  mark ${m.malicious ? "MALICIOUS" : "clean"} by ${keyId(m.moderator).slice(0, 16)}${m.trusted ? " (trusted)" : ""}${m.current ? "" : " (superseded)"}${m.note ? ": " + m.note : ""}`);
   for (const n of r.notes) console.error(`  note: ${n}`);
   console.error(r.verdict.run ? "witcurl: WITNESSED (same bytes for everyone; authorship unknown)" : `witcurl: REFUSED: ${r.verdict.reason}`);
+  for (const l of r.why) console.error(`  ${l}`);
 }
 
 async function witnessed(home: Home, a: Args, url: string | undefined): Promise<WitcurlResult> {

@@ -7,6 +7,7 @@ import { isMain } from "./main.ts";
 
 import { isHex, keyId, type KeyPair } from "./crypto.ts";
 import { Home, syncLog } from "./client.ts";
+import { alarms, HIGH } from "./alarms.ts";
 import { witcurl, mark, moderators, prove, rate, reputation, scriptsOnPage, setModerators, type WitcurlResult } from "./witcurl.ts";
 import { lintGate, lintMode } from "./lint.ts";
 import { prepare, rewritePath } from "./rewrite.ts";
@@ -33,6 +34,14 @@ const HELP = `witcurl: curl | sh, witnessed by the sigcurl log network
                          default: the network stores only hashes)
       --no-rewrite       keep nested curl | sh calls as they are (by default
                          they are rewritten to witcurl, at every level)
+  witcurl alarms [--domain d] [--ip a] [--url u] [--since 7d] [--all]
+                                       has the network seen anything wrong: a
+                                       version shown only for a while (FLASH),
+                                       two versions served at once (SPLIT), bytes
+                                       marked malicious or taken down, a log
+                                       showing two histories; at all, or at one
+                                       domain, address or URL. --all adds plain
+                                       updates. Exit 1 if there is an alarm.
   witcurl prove <file>                   show the signed witnesses of these exact
                                        bytes: which URL served them, and when
   witcurl rewrite <file-or-dir> [--write]  rewrite curl | sh, wget | bash,
@@ -61,7 +70,7 @@ function parse(argv: string[]): Args {
     }
     if (x.startsWith("--")) {
       const k = x.slice(2);
-      const v = ["net", "no-rewrite", "write", "no-keep", "accept-fresh"].includes(k) ? "1" : argv[++i];
+      const v = ["net", "no-rewrite", "write", "no-keep", "accept-fresh", "all"].includes(k) ? "1" : argv[++i];
       if (v === undefined) throw new Error(`${x} needs a value`);
       a.flags.set(k, [...(a.flags.get(k) ?? []), v]);
     } else a.pos.push(x);
@@ -158,6 +167,26 @@ export async function main(argv: string[]): Promise<number> {
       for (const p of r.proofs) console.log(`${new Date(p.time).toISOString()}  ${p.url}  witnessed by ${p.node}`);
       console.log(r.proofs.length ? `sha256 ${r.content}: ${r.proofs.length} signed witness(es)` : `sha256 ${r.content}: no witness in the logs`);
       return r.proofs.length ? 0 : 1;
+    }
+    case "alarms": {
+      const since = flag(a, "since");
+      const m = since?.match(/^(\d+)([dhm])$/);
+      if (since && !m) throw new Error("--since <n>d|h|m");
+      const back = m ? Number(m[1]) * { d: 86400_000, h: 3600_000, m: 60_000 }[m[2] as "d" | "h" | "m"] : undefined;
+      const f = { domain: flag(a, "domain"), ip: flag(a, "ip"), url: flag(a, "url"), since: back === undefined ? undefined : Date.now() - back, all: flag(a, "all") === "1" };
+      const r = await alarms(home, f);
+      for (const n of r.notes) console.error(`  note: ${n}`);
+      const scope = [f.domain && `domain ${f.domain}`, f.ip && `address ${f.ip}`, f.url && `url ${f.url}`].filter(Boolean).join(", ") || "anywhere";
+      const at = scope === "anywhere" ? scope : `at ${scope}`;
+      const high = r.alarms.filter((x) => HIGH.has(x.kind)).length;
+      const when = since ? ` in the last ${since}` : "";
+      console.log(high ? `${high} alarm(s) ${at}${when} (${r.witnesses} witnesses checked)` : `no alarms seen by the network ${at}${when} (${r.witnesses} witnesses checked)`);
+      for (const x of r.alarms) {
+        const where = x.url ? `${x.domain}  ${x.ips.length ? x.ips.join(",") : "ip unknown"}  ${x.url}` : "(the log network)";
+        console.log(`${new Date(x.time).toISOString().slice(0, 16).replace("T", " ")}Z  ${x.kind.padEnd(12)} ${where}\n    ${x.what}${x.nodes.length ? `  [${x.nodes.map((k) => k.slice(0, 8)).join(" ")}]` : ""}`);
+      }
+      if (f.ip) console.log("(only witnesses that recorded an address can match --ip; older ones did not)");
+      return high ? 1 : 0;
     }
     case "rewrite": {
       // curl | sh in your own scripts, rewritten to witcurl

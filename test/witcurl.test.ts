@@ -18,6 +18,7 @@ import { seal, type WitnessBody } from "../src/events.ts";
 import { solveWitness, witnessPowOk } from "../src/pow.ts";
 import { endorses, isPrivate, pipedUrls } from "../src/witness.ts";
 import { main } from "../src/witcurl_cli.ts";
+import { alarms } from "../src/alarms.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "witcurl-test-"));
 const nodes: LogNode[] = [];
@@ -422,4 +423,15 @@ test("--page without a URL: one script is used, several are listed, never asked 
     if (prev === undefined) delete process.env.SIGCURL_HOME;
     else process.env.SIGCURL_HOME = prev;
   }
+});
+
+test("alarms: the flash in the logs is found from the client, and new witnesses record the address", async () => {
+  const r = await alarms(home({ settle_s: 3600 }), { url: `${site}/s/upd-d.sh` });
+  assert.deepEqual(r.alarms.map((x) => x.kind), ["FLASH"]);
+  assert.equal(r.alarms[0].domain, "127.0.0.1");
+  // a fresh witness carries the address the bytes came from
+  const { witness } = await nodes[0].witness(`${site}/s/plain.sh`);
+  assert.equal((witness.body as WitnessBody).ip, "127.0.0.1");
+  // and nothing is wrong at a domain nobody witnessed
+  assert.equal((await alarms(home(), { domain: "example.org" })).alarms.length, 0);
 });

@@ -3,6 +3,8 @@
 // Key events let a publisher's root key add, revoke and rotate keys. Every
 // log entry is a signed envelope; its leaf bytes are canonical(envelope).
 
+import * as net from "node:net";
+
 import { canonical, isHex, keyId, sha256hex, sign, verify, type Json } from "./crypto.ts";
 
 export const EVENT_DOMAIN = "sigcurl-event-v1";
@@ -39,6 +41,7 @@ export type WitnessBody = {
   size: number;
   signer: string; // the witnessing node's log key
   time: number;
+  ip?: string; // the address the bytes came from (absent through a proxy, and on older witnesses)
 };
 
 // a moderator's judgement of some bytes; anyone may be a moderator
@@ -145,7 +148,8 @@ export function shapeError(e: unknown): string | null {
     return null;
   }
   if (b.kind === "witness") {
-    if (keys !== "content,kind,signer,size,time,url") return "bad witness fields";
+    if (keys !== "content,kind,signer,size,time,url" && keys !== "content,ip,kind,signer,size,time,url") return "bad witness fields";
+    if (b.ip !== undefined && (typeof b.ip !== "string" || b.ip.length > 45 || net.isIP(b.ip) === 0)) return "bad witness ip";
     if (typeof b.url !== "string" || b.url.length > 2048 || !/^https?:\/\//.test(b.url)) return "bad url";
     if (!isHex(b.content, 32) || !nat(b.size) || !isHex(b.signer, 32) || !nat(b.time)) return "bad witness";
     return null;

@@ -340,7 +340,7 @@ export class LogNode {
   async witness(url: string, page?: string): Promise<{ witness: Envelope; index: number }> {
     if (typeof url !== "string" || url.length > 2048) throw new Error("bad url");
     if (page !== undefined && (typeof page !== "string" || page.length > 2048)) throw new Error("bad page");
-    const { body: data, at } = await this.desk.fetch(url, page);
+    const { body: data, at, ip } = await this.desk.fetch(url, page);
     // keep re-checking this url for a day, so a swap shown only briefly is
     // seen and logged even if nobody happened to run witcurl right then
     if (!this.watched.has(url)) this.watched.set(url, { page, until: this.now() + WATCH_MS, next: this.nextCheck() });
@@ -353,7 +353,7 @@ export class LogNode {
       const w = this.entries[i].body as WitnessBody;
       if (w.signer === this.key.pub && w.content === content && w.time === at) return { witness: this.entries[i], index: i };
     }
-    const body: WitnessBody = { kind: "witness", url, content, size: data.length, signer: this.key.pub, time: at };
+    const body: WitnessBody = { kind: "witness", url, content, size: data.length, signer: this.key.pub, time: at, ...(ip ? { ip } : {}) };
     const r = this.submit(seal(body, this.key.priv));
     return { witness: this.entries[r.index], index: r.index };
   }

@@ -221,7 +221,7 @@ export function pipedUrls(page: string): string[] {
 export class WitnessDesk {
   allowPrivate: boolean;
   now: () => number = Date.now;
-  private recent = new Map<string, { at: number; p: Promise<{ body: Buffer; at: number }> }>();
+  private recent = new Map<string, { at: number; p: Promise<{ body: Buffer; at: number; ip?: string }> }>();
   private endorsed = new Map<string, number>();
   private refused = new Map<string, number>(); // url -> when the host did not endorse it
   private pages = new Map<string, { body: string; at: number }>();
@@ -291,7 +291,8 @@ export class WitnessDesk {
   }
 
   // the bytes at url, fetched at most once per window by this node
-  async fetch(url: string, page?: string): Promise<{ body: Buffer; at: number }> {
+  // ip: the address the bytes came from (the last hop), unless fetched through a proxy
+  async fetch(url: string, page?: string): Promise<{ body: Buffer; at: number; ip?: string }> {
     if (page !== undefined && new URL(page).host !== new URL(url).host) throw new Error("the page must be on the script's own host");
     const t = this.now();
     const r = this.recent.get(url);
@@ -306,8 +307,12 @@ export class WitnessDesk {
         if (this.jitterMs > 0) await new Promise((r) => setTimeout(r, Math.random() * this.jitterMs));
         // installers often redirect to a release host (GitHub, a CDN): allowed,
         // but every host on the way pays from its own hourly budget
-        const { body } = await guardedGet(url, { ...this.fetchOpts, allowPrivate: this.allowPrivate, onHop: (h) => this.hit(h), onAddr: (a) => this.hitAddr(a) });
-        return { body, at: this.now() };
+        let ip: string | undefined;
+        const { body } = await guardedGet(url, { ...this.fetchOpts, allowPrivate: this.allowPrivate, onHop: (h) => this.hit(h), onAddr: (a) => {
+          this.hitAddr(a);
+          ip = net.isIP(a) ? a : undefined;
+        } });
+        return { body, at: this.now(), ip };
       } finally {
         this.inflight--;
       }

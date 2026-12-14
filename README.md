@@ -51,6 +51,7 @@ the same time. Each one signs what it got and adds it to a public record.
 - **Witnesses look like you.** You and the witness servers all fetch with the system `curl`, so the site sees the same User-Agent, headers and TLS handshake as from `curl | sh`, at random moments. What is left to tell them apart is their address; see [the threat model](docs/DESIGN.md#threat-model).
 - **A quick swap never runs.** The witness servers keep checking the URL, and a new version must stay unchanged for an hour before it runs. Honest updates just wait it out, even when a CDN rolls them out unevenly. A swap that comes and goes stays on record.
 - **Only scripts the site itself recommends.** Witness servers fetch a URL only if the site tells people to `curl ... | sh` it: on its front page, or on a page you name with `--page`. Given just the page, witcurl finds the script there itself: `witcurl run --page https://tailscale.com/download/linux` (if the page names several, it asks at a terminal and lists them when piped).
+- **Alarms, for anyone to check.** `witcurl alarms` says whether the network has seen a swap, a split, bytes marked malicious or a log lying, anywhere or at one place: `witcurl alarms --domain tailscale.com`, `--ip 203.0.113.7`, `--url ...`. It is worked out on your machine from the signed logs, and exits 1 if there is an alarm.
 - **The record is public.** `witcurl prove script.sh` shows which URL served these exact bytes, when, and which witness servers saw it. Nobody can forge that.
 
 ### Both

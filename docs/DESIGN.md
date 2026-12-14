@@ -299,6 +299,29 @@ moderator's whole track record is public.
 - A site that offers curl | sh does get one fetch per node per minute while
   people use witcurl on it. That's the price of the advice.
 
+### Alarms: has the network seen anything wrong?
+
+`witcurl alarms` answers it for everything the configured logs hold, or for
+one domain (`--domain`: the host, its subdomains or its registrable domain),
+one address (`--ip`) or one URL (`--url`). It is computed on your machine
+from the signed entries of fully verified log mirrors; no node's word is
+taken for it. It exits 1 when there is an alarm, so scripts can use it.
+
+| Alarm | Meaning |
+|---|---|
+| FLASH | A version appeared and the previous one came back: a swap shown for a while, to everyone or to some nodes only |
+| SPLIT | Two versions served side by side for longer than the settling time: different people get different bytes |
+| MALICIOUS | A moderator marked witnessed bytes malicious (says whether you trust that moderator) |
+| TAKEDOWN | A node took down witnessed bytes |
+| EQUIVOCATION | A log showed two different histories (always shown: it concerns the whole network) |
+| CHANGE, ROLLOUT | An update, and old and new mixed while a CDN rolls it out; information only, with `--all` |
+
+Witnesses record the address the bytes came from (`ip`, the last hop; not
+through a proxy). Witnesses made before that field existed have none, so
+`--ip` only finds newer ones. A client that got bytes different from the
+witnesses' is refused and keeps the evidence, but does not yet report it to
+the network, so that is not an alarm here.
+
 ## ShellCheck (a linter, not a malware scanner)
 
 Before `cat`, `run` or `verify` hands over the bytes, sigcurl and witcurl run

@@ -88,7 +88,7 @@ one machine. Nothing has been deployed for real users.
 ## Try it
 
 ```bash
-./run.sh doctor          # checks Node 24+, bubblewrap, ShellCheck
+./run.sh doctor          # checks Node 22.6+, bubblewrap, ShellCheck
 ./run.sh test            # 64 tests
 ./run.sh laws            # the 15 proofs, rechecked by the Lean-proven kernel
 ./run.sh help            # sigcurl

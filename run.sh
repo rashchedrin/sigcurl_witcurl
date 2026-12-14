@@ -22,13 +22,20 @@ bend() {
   BEND_NO_TELEMETRY=1 "$BUN" --no-env-file "$BEND_SRC" "$@"
 }
 
-need node "Node.js 24+ runs sigcurl"
+need node "Node.js 22.6+ runs sigcurl (24+ recommended)"
+# Node 22.18+ and 23.6+ strip TypeScript types by default; 22.6-22.17 only with a flag
+TS=()
+case "$(node -p 'process.features.typescript ? "on" : process.versions.node')" in
+  on) ;;
+  22.[6-9].*|22.1[0-7].*|23.[0-5].*) TS=(--experimental-strip-types --disable-warning=ExperimentalWarning) ;;
+  *) echo "run.sh: Node.js $(node --version) at $(command -v node) is too old; sigcurl needs 22.6+ (24+ recommended)" >&2; exit 1 ;;
+esac
 case "${1:-}" in
   doctor)
     # name, needed for, install hint
     ok=0
     check() { if command -v "$1" >/dev/null 2>&1; then printf '  ok       %-11s %s\n' "$1" "$2"; else printf '  MISSING  %-11s %s  (%s)\n' "$1" "$2" "$3"; [ "$4" = required ] && ok=1; fi; return 0; }
-    check node       "runs sigcurl and witcurl"          "sudo apt install nodejs (24+)" required
+    check node       "runs sigcurl and witcurl"          "sudo apt install nodejs (22.6+, 24+ recommended)" required
     check bwrap      "the sandbox"                     "sudo apt install bubblewrap" required
     check curl       "fetching scripts (witcurl)"      "sudo apt install curl" required
     check shellcheck "--lint (warn by default)"        "sudo apt install shellcheck" optional
@@ -41,7 +48,7 @@ case "${1:-}" in
     need bwrap "bubblewrap is sigcurl's sandbox"
     shift
     if [ $# -eq 0 ]; then set -- test/*.test.ts; fi
-    exec node --test "$@"
+    exec node ${TS[@]+"${TS[@]}"} --test "$@"
     ;;
   laws)
     cd "$DIR"
@@ -61,9 +68,9 @@ case "${1:-}" in
     ;;
   witcurl)
     shift
-    exec node "$DIR/src/witcurl_cli.ts" "$@"
+    exec node ${TS[@]+"${TS[@]}"} "$DIR/src/witcurl_cli.ts" "$@"
     ;;
   *)
-    exec node "$DIR/src/cli.ts" "$@"
+    exec node ${TS[@]+"${TS[@]}"} "$DIR/src/cli.ts" "$@"
     ;;
 esac

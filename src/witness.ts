@@ -2,8 +2,10 @@
 //  - Only http(s), never private, loopback or link-local addresses (checked
 //    at connect time, per redirect hop, so DNS rebinding cannot slip by).
 //  - Only URLs the site itself tells people to pipe into a shell: the page
-//    the user names (same host) or the site's front page must mention the
-//    URL next to `| sh` or `| bash`. witcurl is not a free fetch-anything proxy.
+//    the user names (on the same site: the same registrable domain, so
+//    rustup.rs may vouch for sh.rustup.rs) or the front page of the script's
+//    host or of its site must mention the URL next to `| sh` or `| bash`.
+//    witcurl is not a free fetch-anything proxy.
 //  - Each URL is fetched at most once per window per node, however many
 //    clients ask; each host at most HOST_PER_HOUR times an hour, each
 //    registrable domain DOMAIN_PER_HOUR, and each address the node connects
@@ -199,7 +201,19 @@ function shellLines(page: string): string[] {
 export function endorses(page: string, url: string): boolean {
   const u = new URL(url);
   const forms = new Set([url, u.href, u.host + u.pathname + u.search, u.pathname + u.search].filter((s) => s.length > 1));
-  return shellLines(page).some((l) => [...forms].some((f) => l.includes(f)));
+  // a bare https://host (pathname "/") is written without the slash
+  if (u.pathname === "/" && !u.search) forms.add(`${u.protocol}//${u.host}`);
+  // a form counts only where the URL ends: /install.sh is not /install.sh.bak
+  const at = (l: string, f: string) => {
+    for (let i = l.indexOf(f); i >= 0; i = l.indexOf(f, i + 1)) if (!/[\w/.~%?=&#-]/.test(l[i + f.length] ?? "")) return true;
+    return false;
+  };
+  return shellLines(page).some((l) => [...forms].some((f) => at(l, f)));
+}
+
+// a page may vouch for scripts on its own site: the same registrable domain
+export function sameSite(a: string, b: string): boolean {
+  return registrable(new URL(a).host) === registrable(new URL(b).host);
 }
 
 // every URL the page tells people to pipe into a shell, in page order
@@ -251,13 +265,15 @@ export class WitnessDesk {
     if (no !== undefined && this.now() - no < NEGATIVE_TTL_MS) throw new Error(`${u.host} does not tell users to pipe ${url} into a shell; witcurl will not fetch it`);
     const peers = this.peersRefused(url, page);
     if (peers > 0) throw new Error(`${u.host} does not tell users to pipe ${url} into a shell (${peers} peer nodes checked); witcurl will not fetch it`);
-    const pages = page ? [page] : [`${u.protocol}//${u.host}/`];
+    // no page named: the front page of the script's host, then of its site
+    const site = `${u.protocol}//${registrable(u.host)}/`;
+    const pages = page ? [page] : [...new Set([`${u.protocol}//${u.host}/`, net.isIP(registrable(u.host)) ? `${u.protocol}//${u.host}/` : site])];
     for (const p of pages) {
-      if (new URL(p).host !== u.host) throw new Error("the page must be on the script's own host");
+      if (!sameSite(p, url)) throw new Error("the page must be on the script's own site");
       // one fetch of a page serves every URL checked against it for a while
       let text = this.pages.get(p);
       if (!text || this.now() - text.at > PAGE_TTL_MS) {
-        this.hit(u.host);
+        this.hit(new URL(p).host);
         const { body } = await guardedGet(p, { ...this.fetchOpts, allowPrivate: this.allowPrivate, max: MAX_PAGE, truncate: true, sameHost: true, onAddr: (a) => this.hitAddr(a) });
         text = { body: body.toString("utf8"), at: this.now() };
         this.pages.set(p, text);
@@ -293,7 +309,7 @@ export class WitnessDesk {
   // the bytes at url, fetched at most once per window by this node
   // ip: the address the bytes came from (the last hop), unless fetched through a proxy
   async fetch(url: string, page?: string): Promise<{ body: Buffer; at: number; ip?: string }> {
-    if (page !== undefined && new URL(page).host !== new URL(url).host) throw new Error("the page must be on the script's own host");
+    if (page !== undefined && !sameSite(page, url)) throw new Error("the page must be on the script's own site");
     const t = this.now();
     const r = this.recent.get(url);
     if (r && t - r.at < WINDOW_MS) return r.p;

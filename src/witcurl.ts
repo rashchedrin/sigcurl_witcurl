@@ -17,7 +17,7 @@ import * as Core from "./core.ts";
 import { gossip, quorumOf, readCapped, syncLog, type Home, type View } from "./client.ts";
 import { entryBytes, sigOk, type Envelope, type WitnessBody } from "./events.ts";
 import * as M from "./merkle.ts";
-import { guardedGet, MAX_PAGE, pipedUrls, WINDOW_MS } from "./witness.ts";
+import { guardedGet, MAX_PAGE, pipedUrls, registrable, sameSite, WINDOW_MS } from "./witness.ts";
 import { moderation, type Mark } from "./moderation.ts";
 import { solveWitness } from "./pow.ts";
 
@@ -55,13 +55,12 @@ async function post<T>(url: string, v: unknown): Promise<T> {
 // Fetching
 // --------
 
-// the scripts a page tells people to curl | sh: on its own host (the only
-// ones it can vouch for), and elsewhere
+// the scripts a page tells people to curl | sh: on its own site (the same
+// registrable domain: the only ones it can vouch for), and elsewhere
 export async function scriptsOnPage(page: string): Promise<{ same: string[]; other: string[] }> {
   const { body } = await guardedGet(page, { allowPrivate: true, proxyEnv: true, max: MAX_PAGE, truncate: true });
-  const host = new URL(page).host;
   const all = pipedUrls(body.toString("utf8"));
-  return { same: all.filter((u) => new URL(u).host === host), other: all.filter((u) => new URL(u).host !== host) };
+  return { same: all.filter((u) => sameSite(u, page)), other: all.filter((u) => !sameSite(u, page)) };
 }
 
 export async function witcurl(home: Home, url: string, opts: WitcurlOpts = {}): Promise<WitcurlResult> {
@@ -163,18 +162,19 @@ export function whyRefused(code: number, url: string, page: string | undefined, 
   const out = [code === 2 ? `needs ${quorum} witness(es), got ${got} from ${total} log node(s)` : `needs ${quorum} provably logged witness(es), got ${logged}`];
   const groups = new Map<string, number>();
   for (const f of failed) {
-    const kind = /does not tell users/.test(f.why) ? "endorse" : /denylist/.test(f.why) ? "deny" : /rate limit|budget|busy/.test(f.why) ? "busy" : /HTTP \d|own host|redirect|too large|curl/.test(f.why) ? "site" : "reach";
+    const kind = /does not tell users/.test(f.why) ? "endorse" : /denylist/.test(f.why) ? "deny" : /rate limit|budget|busy/.test(f.why) ? "busy" : /own host/.test(f.why) ? "old" : /HTTP \d|own site|redirect|too large|curl/.test(f.why) ? "site" : "reach";
     groups.set(kind, (groups.get(kind) ?? 0) + 1);
   }
   const n = (k: string) => (groups.get(k) === total ? (total === 1 ? "the log node" : `all ${total} log nodes`) : `${groups.get(k)} of ${total} log nodes`);
   const u = new URL(url);
   if (groups.has("endorse")) {
-    const where = page ?? `${u.protocol}//${u.host}/`;
+    const where = page ?? `${u.protocol}//${u.host}/${registrable(u.host) !== u.hostname ? ` (and ${u.protocol}//${registrable(u.host)}/)` : ""}`;
     out.push(`why: ${n("endorse")} refused to fetch it. A node fetches a script only if the script's own site tells people to pipe it into a shell, and ${where} has no line like \`curl ${url} | sh\`.`);
     out.push(page
-      ? `try: another page on ${u.host} that shows the command: witcurl ${url} --page <that page>`
-      : `try: find the page on ${u.host} that shows the \`curl ... | sh\` command (install or download instructions) and name it: witcurl ${url} --page ${u.protocol}//${u.host}/<that page>`);
+      ? `try: another page on ${registrable(u.host)} that shows the command: witcurl ${url} --page <that page>`
+      : `try: find the page on ${registrable(u.host)} that shows the \`curl ... | sh\` command (install or download instructions) and name it: witcurl ${url} --page ${u.protocol}//${registrable(u.host)}/<that page>`);
   }
+  if (groups.has("old")) out.push(`why: ${n("old")} run an older version that accepts only a page on the script's exact host (${u.host}); a page elsewhere on ${registrable(u.host)} counts once they are updated. try: ask the operators to update, or name a page on ${u.host}.`);
   if (groups.has("deny")) out.push(`why: ${n("deny")} keep this URL on a denylist: an operator blocked it.`);
   if (groups.has("busy")) out.push(`why: ${n("busy")} hit a rate limit or are busy. try: again in a few minutes.`);
   if (groups.has("site")) out.push(`why: ${n("site")} could not fetch it from ${u.host} (see the notes above).`);

@@ -16,7 +16,7 @@ import { witcurl, mark, prove, rate, scriptsOnPage, setModerators } from "../src
 import { LogNode } from "../src/node.ts";
 import { seal, type WitnessBody } from "../src/events.ts";
 import { solveWitness, witnessPowOk } from "../src/pow.ts";
-import { endorses, isPrivate, pipedUrls } from "../src/witness.ts";
+import { endorses, isPrivate, pipedUrls, sameSite } from "../src/witness.ts";
 import { main } from "../src/witcurl_cli.ts";
 import { alarms, urlHistory } from "../src/alarms.ts";
 
@@ -152,7 +152,7 @@ test("nodes refuse URLs the site does not tell people to pipe into a shell", asy
   const r2 = await witcurl(home(), `${site}/s/unendorsed.sh`, { page: `${site}/docs` });
   assert.equal(r2.verdict.run, true, r2.notes.join("\n"));
   // a page on another host does not count
-  await assert.rejects(nodes[0].witness(`${site}/s/unendorsed.sh`, "http://localhost:1/docs"), /own host/);
+  await assert.rejects(nodes[0].witness(`${site}/s/unendorsed.sh`, "http://localhost:1/docs"), /own site/);
 });
 
 test("a trusted moderator's flag blocks; an untrusted one's is only shown", async () => {
@@ -208,6 +208,11 @@ test("endorsement detection", () => {
   const pad = "<div>" + "x".repeat(5000) + "</div>";
   assert.ok(endorses(`${pad}<code data-lang="bash">curl -fsSL https://get.example.com/install.sh | sh</code>${pad}`, u));
   assert.ok(endorses(`<pre><span>curl</span> -fsSL <span>https://get.example.com/install.sh</span> | sh</pre>`, u));
+  // a bare host, written without its slash (rustup.rs: curl ... https://sh.rustup.rs | sh)
+  assert.ok(endorses("<pre>curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh</pre>", "https://sh.rustup.rs/"));
+  // a URL counts only where it ends
+  assert.ok(!endorses("curl https://get.example.com/install.sh.bak | sh", u));
+  assert.ok(!endorses("curl https://sh.rustup.rs/other.sh | sh", "https://sh.rustup.rs/"));
 });
 
 test("recursive: a nested curl | sh inside a witnessed script goes through witcurl too", async () => {
@@ -453,4 +458,11 @@ test("history of a url, of a domain, and from an address, out of the verified lo
   const recent = await urlHistory(home(), { url: d, since });
   assert.ok(recent.histories.every((h) => h.raw.every((o) => o.time >= since)));
   assert.ok(!recent.histories.some((h) => h.runs.some((x) => x.content === sha256hex(EVIL))));
+});
+
+test("a page vouches for scripts on its own site: the same registrable domain", () => {
+  assert.ok(sameSite("https://rustup.rs/", "https://sh.rustup.rs/"));
+  assert.ok(sameSite("https://www.example.co.uk/install", "https://get.example.co.uk/i.sh"));
+  assert.ok(!sameSite("https://alice.github.io/", "https://bob.github.io/x.sh"));
+  assert.ok(!sameSite("https://example.com/", "https://example.org/x.sh"));
 });

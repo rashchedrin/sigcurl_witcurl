@@ -266,8 +266,11 @@ moderator's whole track record is public.
   trusting it.
 
 **Not a DDoS cannon.**
-- A node only fetches a URL that the same host tells users to pipe into a
-  shell. The check reads the site's front page, or a page on the same host
+- A node only fetches a URL that its own site tells users to pipe into a
+  shell. A site is a registrable domain, so `https://rustup.rs/` vouches for
+  `https://sh.rustup.rs` (approximated without the full Public Suffix List;
+  `alice.github.io` and `bob.github.io` stay apart). The check reads the front
+  page of the script's host and of its site, or a page on the same site
   that you pass with `--page`, and looks for the URL next to `curl ... | sh`
   or `| bash`. (With `--page` alone, the client reads the same lines on that
   page to find the script, and asks which one if there are several and it
@@ -368,7 +371,7 @@ free-for-all. The limits are defaults; `sigcurl node` takes flags for them.
 | Spam identities, verdicts and ratings (Sybil) | Proof of work: 20 bits, about a second of CPU, for every new publisher, verdict and rating. Reputation counts only ratings from moderators you already trust, so a crowd of fake raters adds nothing. |
 | Flooding a node | Per client address, per minute: 1200 reads, 60 writes, 20 witness requests, 512 MB of blobs. Header and request timeouts, a connection cap, and size checks before a body is read. Merkle proofs use cached subtrees, so a request costs O(log² n) hashes, not a rehash of the log. |
 | Replaying tree heads to make a node hammer its peers | Each pair of heads is compared once. |
-| Using our nodes to DDoS someone else (witcurl) | A node fetches only URLs the same host tells users to pipe into a shell. Limits: once a minute per URL; per hour, 30 per host, 60 per registrable domain, 30 per address connected to (so many names for one victim share a budget), 600 per node; 8 at a time. Endorsement pages are read up to 256 KB. Each witness request costs the client proof of work bound to that node, so asking N nodes costs N times the work. Nodes share refusals with their peers (in memory, signed), so an unendorsed URL is checked by a few nodes, not all. A script may redirect to another host, such as GitHub Releases, but each host it lands on is charged from its own budget; endorsement pages must stay on their host. A host that did not endorse a URL is not asked again for 10 minutes, and its endorsement page is fetched at most once per 5 minutes. Private, loopback and link-local addresses are refused at every DNS answer and redirect. |
+| Using our nodes to DDoS someone else (witcurl) | A node fetches only URLs their own site (registrable domain) tells users to pipe into a shell. Limits: once a minute per URL; per hour, 30 per host, 60 per registrable domain, 30 per address connected to (so many names for one victim share a budget), 600 per node; 8 at a time. Endorsement pages are read up to 256 KB. Each witness request costs the client proof of work bound to that node, so asking N nodes costs N times the work. Nodes share refusals with their peers (in memory, signed), so an unendorsed URL is checked by a few nodes, not all. A script may redirect to another host, such as GitHub Releases, but each host it lands on is charged from its own budget; endorsement pages must not redirect off their host. A host that did not endorse a URL is not asked again for 10 minutes, and its endorsement page is fetched at most once per 5 minutes. Private, loopback and link-local addresses are refused at every DNS answer and redirect. |
 | A hostile log or mirror sending endless data | The client reads at most 64 MB of JSON, and at most the event's declared size for a blob. |
 | A script that fetches itself forever | Nested calls carry `SIGCURL_CHAIN`, the hashes of the scripts running above them. A script already in its own chain is a loop and is refused. There is no depth limit. |
 | A moderator's mistake | Moderators can change a verdict. Only their latest one counts; earlier ones stay in the log as history. On a tie, malicious wins. |

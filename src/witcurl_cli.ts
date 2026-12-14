@@ -13,6 +13,7 @@ import { witcurl, mark, moderators, prove, rate, reputation, scriptsOnPage, setM
 import { lintGate, lintMode } from "./lint.ts";
 import { prepare, rewritePath } from "./rewrite.ts";
 import { runSandboxed } from "./sandbox.ts";
+import { registrable } from "./witness.ts";
 
 const HELP = `witcurl: curl | sh, witnessed by the sigcurl log network
 
@@ -20,7 +21,7 @@ const HELP = `witcurl: curl | sh, witnessed by the sigcurl log network
                                        witnessed the same bytes (else nothing)
   witcurl run <url> [--net] [--rw d] [-- args]   the same, run in the sandbox
   witcurl check <url>                    the report only
-      --page <url>       the page that tells you to curl | sh it (same host);
+      --page <url>       the page that tells you to curl | sh it (same site);
                          with --page the <url> may be left out: witcurl finds
                          it on the page (and asks, if there are several and
                          you are at a terminal)
@@ -107,10 +108,10 @@ function report(r: WitcurlResult): void {
 // names several, ask (only at a terminal: never when the output is piped)
 async function fromPage(page: string, interactive: boolean): Promise<string> {
   const { same, other } = await scriptsOnPage(page);
-  const host = new URL(page).host;
+  const site = registrable(new URL(page).host);
   if (same.length === 0) {
-    const elsewhere = other.length ? `; it does name scripts on other hosts, which it cannot vouch for:\n  ${other.join("\n  ")}` : "";
-    throw new Error(`${page} has no \`curl ... | sh\` line for a script on ${host}${elsewhere}`);
+    const elsewhere = other.length ? `; it does name scripts on other sites, which it cannot vouch for:\n  ${other.join("\n  ")}` : "";
+    throw new Error(`${page} has no \`curl ... | sh\` line for a script on ${site}${elsewhere}`);
   }
   if (same.length === 1) {
     console.error(`witcurl: ${page} says: curl ${same[0]} | sh`);

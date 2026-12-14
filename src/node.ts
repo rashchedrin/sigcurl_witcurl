@@ -26,20 +26,25 @@
 
 import * as fs from "node:fs";
 import * as http from "node:http";
+import * as https from "node:https";
 import * as path from "node:path";
 
 import { generateKey, isHex, keyId, sha256hex, type KeyPair } from "./crypto.ts";
+import { nodeFetch, registerPins, selfSignedCert } from "./tls.ts";
 import * as Core from "./core.ts";
 import { entryBytes, entryHash, replayKeys, seal, shapeError, signSTH, sigOk, sthOk, type Envelope, type PublishBody, type STH, type TakedownBody, type WitnessBody } from "./events.ts";
 import { readCapped } from "./client.ts";
 import { Limiter, type Limit } from "./limits.ts";
 import { DEFAULT_POW_BITS, needsPow, powOk } from "./pow.ts";
-import { WitnessDesk } from "./witness.ts";
+import { JITTER_MS, WitnessDesk } from "./witness.ts";
 import * as M from "./merkle.ts";
 
 export const MAX_ENTRY = 8 * 1024;
 export const WATCH_MS = 24 * 3600_000; // how long a witnessed url is re-checked
-export const WATCH_EVERY_MS = 10 * 60_000;
+export const WATCH_EVERY_MS = 10 * 60_000; // on average; each re-check is at a random time
+// a witness whose time is further than this from the node's clock is refused,
+// so no node can backdate a witness to make a version look settled
+export const MAX_WITNESS_SKEW_MS = 2 * 60_000;
 
 export type NodeOpts = {
   allowPrivate: boolean; // witcurl may witness private addresses (tests only)
@@ -58,6 +63,11 @@ export type NodeOpts = {
   // take the client's address from the proxy's header, but only when the
   // request really comes from loopback or carries the platform's header
   trustProxy: false | "loopback" | "fly";
+  // how witnesses fetch: from this local address, through this proxy (Tor:
+  // socks5h://127.0.0.1:9050), after a random delay of up to jitterMs
+  fetchIface?: string;
+  fetchProxy?: string;
+  jitterMs: number;
 };
 
 export const DEFAULTS: NodeOpts = {
@@ -73,6 +83,7 @@ export const DEFAULTS: NodeOpts = {
   maxEvidence: 256 * 1024,
   denylist: new Set(),
   limitScale: 1,
+  jitterMs: JITTER_MS,
   trustProxy: false,
 };
 
@@ -113,12 +124,12 @@ export class LogNode {
   checked = new Set<string>(); // head pairs already compared
   equivocations: Equivocation[] = [];
   head: STH | null = null;
-  watched = new Map<string, { page?: string; until: number }>(); // urls this node re-checks
+  watched = new Map<string, { page?: string; until: number; next: number }>(); // urls this node re-checks
   now: () => number = Date.now;
 
   constructor(dir: string, peers: Peer[] = [], opts: Partial<NodeOpts> | boolean = {}) {
     this.opts = { ...DEFAULTS, ...(typeof opts === "boolean" ? { allowPrivate: opts } : opts) };
-    this.desk = new WitnessDesk(this.opts.allowPrivate);
+    this.desk = new WitnessDesk(this.opts.allowPrivate, { iface: this.opts.fetchIface, proxy: this.opts.fetchProxy }, this.opts.jitterMs);
     this.dir = dir;
     this.peers = peers;
     fs.mkdirSync(path.join(dir, "blobs"), { recursive: true });
@@ -192,6 +203,7 @@ export class LogNode {
       // a witness from this node or a known peer: the network keeps every
       // node's testimony, not just its own
       if (b.signer !== this.key.pub && !this.peers.some((p) => p.key === b.signer)) return "witness from an unknown node";
+      if (Math.abs(this.now() - b.time) > MAX_WITNESS_SKEW_MS) return "witness time is too far from this node's clock";
       return null;
     }
     if (b.kind === "takedown") {
@@ -320,7 +332,7 @@ export class LogNode {
     const { body: data, at } = await this.desk.fetch(url, page);
     // keep re-checking this url for a day, so a swap shown only briefly is
     // seen and logged even if nobody happened to run witcurl right then
-    if (!this.watched.has(url)) this.watched.set(url, { page, until: this.now() + WATCH_MS });
+    if (!this.watched.has(url)) this.watched.set(url, { page, until: this.now() + WATCH_MS, next: this.nextCheck() });
     const content = sha256hex(data);
     // denied bytes are not witnessed, so witcurl cannot gather a quorum for them
     if (this.denied(content)) throw new Error("this content is on this log's denylist; not witnessed");
@@ -335,15 +347,23 @@ export class LogNode {
     return { witness: this.entries[r.index], index: r.index };
   }
 
-  // one round of re-checks: every watched url, once (each counts against
-  // the same per-host and per-node fetch budgets as any witness)
-  async watchTick(): Promise<void> {
+  // when to re-check a url next: WATCH_EVERY_MS on average, at a random
+  // time, so the site cannot recognise the node by a regular schedule
+  private nextCheck(): number {
+    return this.now() + Math.round(WATCH_EVERY_MS * (0.5 + Math.random()));
+  }
+
+  // one round of re-checks: every watched url that is due (each counts
+  // against the same per-host and per-node fetch budgets as any witness)
+  async watchTick(all = false): Promise<void> {
     const t = this.now();
     for (const [url, w] of this.watched) {
       if (t > w.until) {
         this.watched.delete(url);
         continue;
       }
+      if (!all && t < w.next) continue;
+      w.next = this.nextCheck();
       try {
         await this.witness(url, w.page);
       } catch {
@@ -431,8 +451,9 @@ export class LogNode {
     }
     const url = this.logUrl(a.log);
     if (!url) return null;
+    registerPins(this.peers);
     try {
-      const r = await fetch(`${url}/v1/proof/consistency?first=${lo.size}&second=${hi.size}`, { signal: AbortSignal.timeout(15_000) });
+      const r = await nodeFetch(`${url}/v1/proof/consistency?first=${lo.size}&second=${hi.size}`, { signal: AbortSignal.timeout(15_000) });
       if (!r.ok) return null; // unreachable is not evidence
       const { proof } = JSON.parse((await readCapped(r, 64 << 20)).toString()) as { proof: string[] };
       const ok = M.verifyConsistency(lo.size, hi.size, Buffer.from(lo.root, "hex"), Buffer.from(hi.root, "hex"), proof.map((x) => Buffer.from(x, "hex")));
@@ -444,12 +465,13 @@ export class LogNode {
 
   // one round: pull every peer's head, push ours to every peer
   async gossipOnce(): Promise<void> {
+    registerPins(this.peers);
     const mine = this.sth();
     for (const p of this.peers) {
       try {
-        const r = await fetch(`${p.url}/v1/sth`, { signal: AbortSignal.timeout(15_000) });
+        const r = await nodeFetch(`${p.url}/v1/sth`, { signal: AbortSignal.timeout(15_000) });
         if (r.ok) await this.ingest(JSON.parse((await readCapped(r, 64 << 20)).toString()) as STH);
-        await fetch(`${p.url}/v1/gossip`, { method: "POST", body: JSON.stringify(mine), headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(15_000) });
+        await nodeFetch(`${p.url}/v1/gossip`, { method: "POST", body: JSON.stringify(mine), headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(15_000) });
       } catch {
         // a peer being down is normal
       }
@@ -555,13 +577,18 @@ export class LogNode {
     send(res, 404, { error: "not found" });
   }
 
-  listen(port: number, host = "127.0.0.1", gossipMs = 10_000): Promise<http.Server> {
-    const srv = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_000, keepAliveTimeout: 5_000, maxHeaderSize: 16 * 1024 }, this.handler());
+  // tls: serve https with a self-signed certificate on this node's own key;
+  // clients and peers pin that key (src/tls.ts), so no CA or DNS name is needed
+  listen(port: number, host = "127.0.0.1", gossipMs = 10_000, tls = false): Promise<http.Server> {
+    const so = { requestTimeout: 30_000, headersTimeout: 10_000, keepAliveTimeout: 5_000, maxHeaderSize: 16 * 1024 };
+    const srv: http.Server = tls
+      ? https.createServer({ ...so, ...selfSignedCert(this.key.pub, this.key.priv), minVersion: "TLSv1.2" }, this.handler())
+      : http.createServer(so, this.handler());
     srv.maxConnections = 1024;
     srv.maxHeadersCount = 50;
     const timer = gossipMs > 0 ? setInterval(() => void this.gossipOnce(), gossipMs) : null;
     const gc = setInterval(() => void this.gc(), 10 * 60_000);
-    const watch = gossipMs > 0 ? setInterval(() => void this.watchTick(), WATCH_EVERY_MS) : null;
+    const watch = gossipMs > 0 ? setInterval(() => void this.watchTick(), 60_000) : null;
     srv.on("close", () => {
       if (timer) clearInterval(timer);
       if (watch) clearInterval(watch);

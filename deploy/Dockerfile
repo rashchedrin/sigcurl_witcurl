@@ -8,9 +8,11 @@ COPY . .
 RUN node tools/build.mjs /out
 
 FROM node:22-bookworm-slim
+# witnesses fetch with curl, so a site sees an ordinary curl request
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out /opt/sigcurl
 COPY deploy/entrypoint.sh /entrypoint.sh
 RUN chmod 755 /entrypoint.sh && mkdir -p /data
 VOLUME /data
-EXPOSE 8080
+EXPOSE 8443
 ENTRYPOINT ["/entrypoint.sh"]

@@ -27,7 +27,7 @@ install: dist/bin/sigcurl
 	cp -r dist/src dist/laws dist/bin dist/package.json $(SHARE)/
 	ln -sf ../share/sigcurl/bin/sigcurl $(DESTDIR)$(PREFIX)/bin/sigcurl
 	ln -sf ../share/sigcurl/bin/witcurl $(DESTDIR)$(PREFIX)/bin/witcurl
-	install -m 644 README.md INSTALL.md docs/DESIGN.md docs/PACKAGING.md $(DESTDIR)$(PREFIX)/share/doc/sigcurl/
+	install -m 644 README.md INSTALL.md LICENSE docs/DESIGN.md docs/PACKAGING.md $(DESTDIR)$(PREFIX)/share/doc/sigcurl/
 
 uninstall:
 	rm -rf $(SHARE) $(DESTDIR)$(PREFIX)/bin/sigcurl $(DESTDIR)$(PREFIX)/bin/witcurl $(DESTDIR)$(PREFIX)/share/doc/sigcurl

@@ -11,6 +11,11 @@ primary_region = "ams"
 
 [env]
   TRUST_PROXY = "fly"
+  # Fly terminates TLS at its edge with a CA certificate, so the node speaks
+  # plain http behind it; clients then fall back to checking that certificate
+  # (every reply is still signed by the node's key)
+  NODE_TLS = "0"
+  NODE_PORT = "8080"
 
 [mounts]
   source = "sigcurl_data"

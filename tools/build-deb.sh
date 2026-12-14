@@ -16,7 +16,7 @@ Version: $version
 Architecture: all
 Maintainer: Armen Yagisvalli <rashchedrin@users.noreply.github.com>
 Installed-Size: $size
-Depends: nodejs (>= 20), bubblewrap
+Depends: nodejs (>= 20), bubblewrap, curl
 Recommends: shellcheck
 Section: net
 Priority: optional

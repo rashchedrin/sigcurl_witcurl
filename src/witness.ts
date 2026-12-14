@@ -16,9 +16,8 @@
 //    asked again for ten minutes.
 //  - Size and time are capped.
 
+import { spawn } from "node:child_process";
 import * as dns from "node:dns";
-import * as http from "node:http";
-import * as https from "node:https";
 import * as net from "node:net";
 
 import { Limiter } from "./limits.ts";
@@ -32,10 +31,23 @@ export const NEGATIVE_TTL_MS = 10 * 60_000;
 export const PAGE_TTL_MS = 5 * 60_000;
 export const GLOBAL_PER_HOUR = 600;
 export const MAX_INFLIGHT = 8;
+// a node waits a random 0..JITTER_MS before it fetches, so its request does
+// not land a fixed few milliseconds after the client's
+export const JITTER_MS = 3_000;
+
+// Every fetch, the client's and the witnesses', is made by the system curl
+// binary, not by Node: the site sees the same User-Agent, headers, TLS
+// handshake (JA3/JA4) and HTTP/2 settings as from `curl -fsSL URL | sh`, so
+// it cannot serve witnesses one script and curl users another by looking at
+// the request. SIGCURL_CURL names another binary.
+export const CURL = process.env.SIGCURL_CURL || "curl";
 
 // onHop: called with each redirect target's host before it is fetched, so a
 // redirect is charged to the host it lands on
-export type FetchOpts = { allowPrivate?: boolean; userAgent?: string; max?: number; sameHost?: boolean; onHop?: (host: string) => void };
+// iface: the local address to fetch from (curl --interface)
+// proxy: fetch through this proxy (curl --proxy), e.g. socks5h://127.0.0.1:9050 for Tor
+// proxyEnv: honour the user's http(s)_proxy / all_proxy, as curl itself would
+export type FetchOpts = { allowPrivate?: boolean; max?: number; sameHost?: boolean; onHop?: (host: string) => void; iface?: string; proxy?: string; proxyEnv?: boolean };
 
 export function isPrivate(ip: string): boolean {
   if (net.isIPv4(ip)) {
@@ -49,18 +61,20 @@ export function isPrivate(ip: string): boolean {
     || x.startsWith("fea") || x.startsWith("feb") || x.startsWith("ff");
 }
 
-// a dns lookup that refuses private answers, used for the actual connection
-function guardedLookup(allowPrivate: boolean): net.LookupFunction {
-  return (host, opts, cb) => {
-    dns.lookup(host, { ...opts, all: true }, (err, addrs) => {
-      if (err) return (cb as (e: Error | null, a: string, f: number) => void)(err, "", 0);
-      const list = addrs as dns.LookupAddress[];
-      const bad = list.find((a) => isPrivate(a.address));
-      if (bad && !allowPrivate) return (cb as (e: Error | null, a: string, f: number) => void)(new Error(`refusing private address ${bad.address}`), "", 0);
-      if ((opts as dns.LookupOptions).all) return (cb as unknown as (e: null, a: dns.LookupAddress[]) => void)(null, list);
-      (cb as (e: null, a: string, f: number) => void)(null, list[0].address, list[0].family);
-    });
-  };
+// the address to connect to: resolved here, refused if any answer is
+// private, and handed to curl with --resolve, so curl connects exactly to
+// the address that was checked (no second lookup, so no DNS rebinding)
+async function pinAddress(host: string, allowPrivate: boolean): Promise<string | null> {
+  const bare = host.replace(/^\[|\]$/g, "");
+  if (net.isIP(bare)) {
+    if (isPrivate(bare) && !allowPrivate) throw new Error(`refusing private address ${bare}`);
+    return null; // an IP literal needs no resolving
+  }
+  const list = await dns.promises.lookup(bare, { all: true });
+  const bad = list.find((a) => isPrivate(a.address));
+  if (bad && !allowPrivate) throw new Error(`refusing private address ${bad.address}`);
+  if (list.length === 0) throw new Error(`${bare}: no address`);
+  return list[0].family === 6 ? `[${list[0].address}]` : list[0].address;
 }
 
 // GET with the guard, up to 3 redirects, a size cap and a 15s timeout
@@ -68,7 +82,6 @@ export async function guardedGet(url: string, o: FetchOpts = {}): Promise<{ url:
   let u = new URL(url);
   for (let hop = 0; hop < 4; hop++) {
     if (u.protocol !== "https:" && !(u.protocol === "http:" && o.allowPrivate)) throw new Error(`only https URLs: ${u.href}`);
-    if (net.isIP(u.hostname.replace(/^\[|\]$/g, "")) && isPrivate(u.hostname.replace(/^\[|\]$/g, "")) && !o.allowPrivate) throw new Error(`refusing private address ${u.hostname}`);
     const r = await get1(u, o);
     if (r.status >= 300 && r.status < 400 && r.location) {
       const next = new URL(r.location, u);
@@ -83,25 +96,48 @@ export async function guardedGet(url: string, o: FetchOpts = {}): Promise<{ url:
   throw new Error("too many redirects");
 }
 
-function get1(u: URL, o: FetchOpts): Promise<{ status: number; location?: string; body: Buffer }> {
-  const mod = u.protocol === "https:" ? https : http;
+const MARK = "@@sigcurl-status ";
+
+async function get1(u: URL, o: FetchOpts): Promise<{ status: number; location?: string; body: Buffer }> {
   const max = o.max ?? MAX_SCRIPT;
+  const args = ["-q", "--silent", "--show-error", "--globoff", "--proto", o.allowPrivate ? "=http,https" : "=https", "--max-redirs", "0", "--max-time", "15", "--max-filesize", String(max), "--output", "-", "--write-out", `%{stderr}\n${MARK}%{http_code} %{redirect_url}\n`];
+  // through a proxy (Tor) the proxy resolves the name; otherwise pin the checked address
+  if (!o.proxy) {
+    const ip = await pinAddress(u.hostname, o.allowPrivate ?? false);
+    if (ip) args.push("--resolve", `${u.hostname}:${u.port || (u.protocol === "https:" ? 443 : 80)}:${ip}`);
+  } else args.push("--proxy", o.proxy);
+  if (o.iface) args.push("--interface", o.iface);
+  args.push("--", u.href);
+  // a clean environment: no curlrc (-q), no proxy unless asked
+  const env: Record<string, string> = { PATH: process.env.PATH ?? "/usr/bin:/bin" };
+  if (o.proxyEnv) for (const k of ["http_proxy", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"]) if (process.env[k]) env[k] = process.env[k]!;
   return new Promise((ok, fail) => {
-    const req = mod.request(u, { method: "GET", lookup: guardedLookup(o.allowPrivate ?? false), timeout: 15_000, headers: { "user-agent": o.userAgent ?? "witcurl-witness/1" } }, (res) => {
-      const parts: Buffer[] = [];
-      let n = 0;
-      res.on("data", (c: Buffer) => {
-        n += c.length;
-        if (n > max) {
-          req.destroy(new Error("response too large"));
-        } else parts.push(c);
-      });
-      res.on("end", () => ok({ status: res.statusCode ?? 0, location: res.headers.location, body: Buffer.concat(parts) }));
-      res.on("error", fail);
+    const p = spawn(CURL, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+    const parts: Buffer[] = [];
+    let n = 0;
+    let err = "";
+    let tooBig = false;
+    p.stdout.on("data", (c: Buffer) => {
+      n += c.length;
+      if (n > max) {
+        tooBig = true;
+        p.kill("SIGKILL");
+      } else parts.push(c);
     });
-    req.on("timeout", () => req.destroy(new Error("timeout")));
-    req.on("error", fail);
-    req.end();
+    p.stderr.on("data", (c: Buffer) => {
+      if (err.length < 64 * 1024) err += c.toString("utf8");
+    });
+    p.on("error", (e) => fail(new Error(`cannot run ${CURL} (witcurl fetches with curl): ${e.message}`)));
+    p.on("close", (code) => {
+      if (tooBig) return fail(new Error("response too large"));
+      const line = err.split("\n").find((l) => l.startsWith(MARK));
+      const msg = err.split("\n").filter((l) => l && !l.startsWith(MARK)).join("; ");
+      if (code === 63) return fail(new Error("response too large"));
+      if (code !== 0 || !line) return fail(new Error(msg || `curl exited with ${code}`));
+      const [status, ...loc] = line.slice(MARK.length).split(" ");
+      const location = loc.join(" ").trim();
+      ok({ status: Number(status), location: location || undefined, body: Buffer.concat(parts) });
+    });
   });
 }
 
@@ -125,8 +161,13 @@ export class WitnessDesk {
   private inflight = 0;
   fetches = 0; // how many times this node actually fetched a script
 
-  constructor(allowPrivate = false) {
+  fetchOpts: Pick<FetchOpts, "iface" | "proxy">;
+  jitterMs: number;
+
+  constructor(allowPrivate = false, fetchOpts: Pick<FetchOpts, "iface" | "proxy"> = {}, jitterMs = JITTER_MS) {
     this.allowPrivate = allowPrivate;
+    this.fetchOpts = fetchOpts;
+    this.jitterMs = jitterMs;
   }
 
   private async checkEndorsed(url: string, page: string | undefined): Promise<void> {
@@ -143,7 +184,7 @@ export class WitnessDesk {
       let text = this.pages.get(p);
       if (!text || this.now() - text.at > PAGE_TTL_MS) {
         this.hit(u.host);
-        const { body } = await guardedGet(p, { allowPrivate: this.allowPrivate, max: MAX_PAGE, sameHost: true });
+        const { body } = await guardedGet(p, { ...this.fetchOpts, allowPrivate: this.allowPrivate, max: MAX_PAGE, sameHost: true });
         text = { body: body.toString("utf8"), at: this.now() };
         this.pages.set(p, text);
         if (this.pages.size > 10_000) this.pages.clear();
@@ -178,9 +219,10 @@ export class WitnessDesk {
         await this.checkEndorsed(url, page);
         this.hit(new URL(url).host);
         this.fetches++;
+        if (this.jitterMs > 0) await new Promise((r) => setTimeout(r, Math.random() * this.jitterMs));
         // installers often redirect to a release host (GitHub, a CDN): allowed,
         // but every host on the way pays from its own hourly budget
-        const { body } = await guardedGet(url, { allowPrivate: this.allowPrivate, onHop: (h) => this.hit(h) });
+        const { body } = await guardedGet(url, { ...this.fetchOpts, allowPrivate: this.allowPrivate, onHop: (h) => this.hit(h) });
         return { body, at: this.now() };
       } finally {
         this.inflight--;

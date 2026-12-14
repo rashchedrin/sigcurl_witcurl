@@ -2,12 +2,13 @@
 // configured log. A release counts once a quorum of logs has logged it.
 
 import { keyId, sha256hex, type KeyPair } from "./crypto.ts";
+import { nodeFetch, registerPins } from "./tls.ts";
 import { entryHash, seal, type Body, type Envelope, type KeyBody, type PublishBody, type WithdrawBody } from "./events.ts";
-import { readCapped, type Config, type LogConf } from "./client.ts";
+import { quorumOf, readCapped, type Config, type LogConf } from "./client.ts";
 import { solve } from "./pow.ts";
 
 async function getJson<T>(url: string): Promise<T> {
-  const r = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+  const r = await nodeFetch(url, { signal: AbortSignal.timeout(15_000) });
   if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
   return JSON.parse((await readCapped(r, 64 << 20)).toString()) as T;
 }
@@ -22,6 +23,7 @@ async function listed(log: LogConf, what: string): Promise<Envelope[]> {
 
 // the longest history any reachable log holds
 async function longest(cfg: Config, what: string): Promise<Envelope[]> {
+  registerPins(cfg.logs);
   let best: Envelope[] = [];
   for (const l of cfg.logs) {
     try {
@@ -36,6 +38,7 @@ async function longest(cfg: Config, what: string): Promise<Envelope[]> {
 
 // the proof of work the logs ask for: the most any of them asks
 export async function powBits(cfg: Config): Promise<number> {
+  registerPins(cfg.logs);
   let bits = 0;
   for (const l of cfg.logs) {
     try {
@@ -48,11 +51,12 @@ export async function powBits(cfg: Config): Promise<number> {
 }
 
 export async function submitAll(cfg: Config, e: Envelope): Promise<string[]> {
+  registerPins(cfg.logs);
   const ok: string[] = [];
   const errs: string[] = [];
   for (const l of cfg.logs) {
     try {
-      const r = await fetch(`${l.url}/v1/submit`, { method: "POST", body: JSON.stringify(e), headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(15_000) });
+      const r = await nodeFetch(`${l.url}/v1/submit`, { method: "POST", body: JSON.stringify(e), headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(15_000) });
       const j = JSON.parse((await readCapped(r, 64 << 20)).toString()) as { error?: string };
       if (r.ok) ok.push(l.url);
       else errs.push(`${l.url}: ${j.error}`);
@@ -60,11 +64,12 @@ export async function submitAll(cfg: Config, e: Envelope): Promise<string[]> {
       errs.push(`${l.url}: ${(err as Error).message}`);
     }
   }
-  if (ok.length < cfg.quorum) throw new Error(`only ${ok.length} of ${cfg.logs.length} logs accepted it (quorum ${cfg.quorum}):\n  ${errs.join("\n  ")}`);
+  if (ok.length < quorumOf(cfg)) throw new Error(`only ${ok.length} of ${cfg.logs.length} logs accepted it (quorum ${quorumOf(cfg)}):\n  ${errs.join("\n  ")}`);
   return ok;
 }
 
 export async function genesis(cfg: Config, root: KeyPair): Promise<string> {
+  registerPins(cfg.logs);
   const publisher = keyId(root.pub);
   const body: KeyBody = { kind: "key", publisher, seq: 0, op: "genesis", key: root.pub, signer: root.pub, prev: null, time: Date.now() };
   await submitAll(cfg, solve(seal(body, root.priv), await powBits(cfg)));
@@ -72,6 +77,7 @@ export async function genesis(cfg: Config, root: KeyPair): Promise<string> {
 }
 
 export async function keyOp(cfg: Config, publisher: string, root: KeyPair, op: "add" | "revoke" | "rotate", key: string): Promise<void> {
+  registerPins(cfg.logs);
   const hist = await longest(cfg, `publisher/${publisher}`);
   const last = hist.at(-1);
   const body: KeyBody = { kind: "key", publisher, seq: hist.length, op, key, signer: root.pub, prev: last ? entryHash(last) : null, time: Date.now() };
@@ -79,10 +85,11 @@ export async function keyOp(cfg: Config, publisher: string, root: KeyPair, op: "
 }
 
 export async function publish(cfg: Config, publisher: string, signer: KeyPair, name: string, version: number, data: Buffer): Promise<Envelope> {
+  registerPins(cfg.logs);
   const content = sha256hex(data);
   for (const l of cfg.logs) {
     try {
-      await fetch(`${l.url}/v1/blob/${content}`, { method: "PUT", body: data, signal: AbortSignal.timeout(60_000) });
+      await nodeFetch(`${l.url}/v1/blob/${content}`, { method: "PUT", body: data, signal: AbortSignal.timeout(60_000) });
     } catch {
       // submitAll reports the logs that end up refusing
     }
@@ -97,6 +104,7 @@ export async function publish(cfg: Config, publisher: string, signer: KeyPair, n
 
 // withdraws one release: clients stop running it, and "latest" skips it
 export async function withdraw(cfg: Config, publisher: string, signer: KeyPair, name: string, version: number, reason: string): Promise<string> {
+  registerPins(cfg.logs);
   const rel = (await longest(cfg, `name/${encodeURIComponent(name)}`)).find((e) => (e.body as PublishBody).version === version);
   if (!rel) throw new Error(`no release ${name}@${version} in the logs`);
   const body: WithdrawBody = { kind: "withdraw", publisher, name, event: entryHash(rel), reason, signer: signer.pub, time: Date.now() };

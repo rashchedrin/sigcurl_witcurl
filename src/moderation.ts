@@ -9,6 +9,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import type { KeyPair } from "./crypto.ts";
+import { nodeFetch } from "./tls.ts";
 import * as Core from "./core.ts";
 import type { Home, View } from "./client.ts";
 import { seal, sigOk, type Envelope, type RatingBody, type VerdictBody } from "./events.ts";
@@ -75,7 +76,7 @@ async function submitEverywhere(home: Home, e: Envelope): Promise<number> {
 
 
 async function post(url: string, v: unknown): Promise<void> {
-  const r = await fetch(url, { method: "POST", body: JSON.stringify(v), headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(30_000) });
+  const r = await nodeFetch(url, { method: "POST", body: JSON.stringify(v), headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(30_000) });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
 }
 

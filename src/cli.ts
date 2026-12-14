@@ -4,10 +4,11 @@
 import * as fs from "node:fs";
 
 import { isMain } from "./main.ts";
+import { nodeFetch, registerPin } from "./tls.ts";
 import * as path from "node:path";
 
 import { generateKey, isHex, keyId, type KeyPair } from "./crypto.ts";
-import { Home, readLock, resolve, writeLock, type Resolution } from "./client.ts";
+import { Home, quorumOf, readLock, resolve, writeLock, type Resolution } from "./client.ts";
 import { LogNode, type Peer } from "./node.ts";
 import * as Pub from "./publisher.ts";
 import { lintGate, lintMode } from "./lint.ts";
@@ -23,7 +24,8 @@ Versions: <name>, <name>@latest, <name>@<n>, <name>@sha256:<hex>.
 Client:
   sigcurl log add <url> <log-pubkey>       trust a log (add several)
   sigcurl log list
-  sigcurl quorum <n>                       logs that must agree (default 2)
+  sigcurl quorum <n>|auto                  logs that must agree (default auto: all of up
+                                         to 3 logs, two thirds of more)
   sigcurl trust <publisher-id> [label]     trust a publisher
   sigcurl untrust <publisher-id>
   sigcurl verify <name>[@<v>]              verify, print the report, run nothing
@@ -58,7 +60,10 @@ Log node:
   sigcurl node --dir <dir> --port <p> [--host 127.0.0.1] [--peer <url>=<pubkey>]... [--gossip-ms 10000]
              [--allow-private-targets 1]   (witcurl may witness private addresses: tests only)
              [--pow-bits 20] [--max-blob-mb 16] [--disk-quota-gb 10] [--publisher-quota-mb 512]
-             [--denylist <file of sha256>] [--trust-proxy loopback|fly]   (behind Caddy on this machine, or Fly.io)
+             [--tls 0]   (plain http; by default https on the node's own key, which clients pin: no CA)
+             [--denylist <file of sha256>] [--trust-proxy loopback|fly]   (behind a TLS proxy on this machine, or Fly.io)
+             [--fetch-proxy socks5h://127.0.0.1:9050] [--fetch-interface <addr>]   (how witnesses
+             fetch, with curl: through Tor, or from another local address)
              [--keep-evidence 1 [--archive-moderator <pubkey>]...]   (an archive of your own:
              small text scripts, never served, kept past 90 days only for your moderators)
   sigcurl takedown <sha256> --node-dir <dir> --node <url> --reason <text>
@@ -162,12 +167,13 @@ export async function main(argv: string[]): Promise<number> {
         home.setConfig(cfg);
       }
       for (const l of cfg.logs) console.log(`${l.url}  ${keyId(l.key)}`);
-      console.log(`quorum ${cfg.quorum} of ${cfg.logs.length}`);
+      console.log(`quorum ${quorumOf(cfg)} of ${cfg.logs.length}${cfg.quorum > 0 ? "" : " (automatic)"}`);
+      if (cfg.logs.length > 0 && quorumOf(cfg) < 2) console.log("warning: a quorum of 1 trusts a single log; add more logs, run by other people");
       return 0;
     }
     case "quorum": {
-      const n = Number(a.pos[1]);
-      if (!Number.isSafeInteger(n) || n < 1) throw new Error("sigcurl quorum <n>");
+      const n = a.pos[1] === "auto" ? 0 : Number(a.pos[1]);
+      if (!Number.isSafeInteger(n) || n < 0) throw new Error("sigcurl quorum <n>|auto");
       home.setConfig({ ...home.config(), quorum: n });
       return 0;
     }
@@ -193,6 +199,8 @@ export async function main(argv: string[]): Promise<number> {
       const r = await verified(home, a);
       const body = r.verdict.run ? prepare(r.blob!, flag(a, "no-rewrite") !== "1") : null;
       if (!body || !lintGate(body, lintMode(flag(a, "lint")))) return 1;
+      // a pipe hands the script to a shell outside the sandbox: say so
+      if (!process.stdout.isTTY) console.error("sigcurl: verified, but `| sh` runs it with your full permissions, outside the sandbox; `sigcurl run ...` runs it sandboxed");
       process.stdout.write(body);
       return 0;
     }
@@ -256,7 +264,8 @@ export async function main(argv: string[]): Promise<number> {
       if (!isHex(content, 32)) throw new Error("sigcurl takedown <sha256> --node-dir <dir> --node <url> --reason <text>");
       const key = loadKey(path.join(need(a, "node-dir"), "log-key.json"));
       const body: TakedownBody = { kind: "takedown", content, reason: need(a, "reason"), signer: key.pub, time: Date.now() };
-      const r = await fetch(`${need(a, "node")}/v1/submit`, { method: "POST", body: JSON.stringify(seal(body, key.priv)), headers: { "content-type": "application/json" } });
+      registerPin(need(a, "node"), key.pub);
+      const r = await nodeFetch(`${need(a, "node")}/v1/submit`, { method: "POST", body: JSON.stringify(seal(body, key.priv)), headers: { "content-type": "application/json" } });
       const j = (await r.json()) as { error?: string };
       if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`);
       console.log(`took down ${content}; the takedown is logged`);
@@ -289,6 +298,9 @@ export async function main(argv: string[]): Promise<number> {
         diskQuota: num("disk-quota-gb", 1 << 30),
         publisherQuota: num("publisher-quota-mb", 1 << 20),
         keepEvidence: flag(a, "keep-evidence") === "1" ? true : undefined,
+        // witnesses fetch from this local address, or through a proxy (Tor)
+        fetchIface: flag(a, "fetch-interface"),
+        fetchProxy: flag(a, "fetch-proxy"),
         trustProxy: (() => {
           const t = flag(a, "trust-proxy");
           if (t === undefined) return undefined;
@@ -303,8 +315,10 @@ export async function main(argv: string[]): Promise<number> {
       }).filter(([, v]) => v !== undefined));
       const n = new LogNode(path.resolve(need(a, "dir")), peers, opts);
       const port = Number(need(a, "port"));
-      await n.listen(port, flag(a, "host") ?? "127.0.0.1", Number(flag(a, "gossip-ms") ?? 10_000));
-      console.log(`sigcurl log ${n.id}\n  key ${n.key.pub}\n  at  http://${flag(a, "host") ?? "127.0.0.1"}:${port}`);
+      // https on the node's own key unless --tls 0 (behind a TLS proxy, or tests)
+      const useTls = flag(a, "tls") !== "0";
+      await n.listen(port, flag(a, "host") ?? "127.0.0.1", Number(flag(a, "gossip-ms") ?? 10_000), useTls);
+      console.log(`sigcurl log ${n.id}\n  key ${n.key.pub}\n  at  ${useTls ? "https" : "http"}://${flag(a, "host") ?? "127.0.0.1"}:${port}`);
       return new Promise(() => {});
     }
     default:

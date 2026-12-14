@@ -5,8 +5,8 @@ pkgrel=1
 pkgdesc="Verified and witnessed replacements for curl | sh"
 arch=('any')
 url="https://github.com/rashchedrin/sigcurl_witcurl"
-license=('unknown') # until a license is chosen
-depends=('nodejs>=20' 'bubblewrap')
+license=('Apache-2.0')
+depends=('nodejs>=20' 'bubblewrap' 'curl')
 optdepends=('shellcheck: lint scripts before they run')
 source=("$url/releases/download/v$pkgver/sigcurl-$pkgver.tar.gz")
 sha256sums=('FILL_FROM_RELEASE_SHA256SUMS')

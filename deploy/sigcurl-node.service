@@ -2,14 +2,15 @@
 #   sudo cp deploy/sigcurl-node.service /etc/systemd/system/
 #   sudo systemctl edit sigcurl-node   # add Environment=NODE_PEERS=... if needed
 #   sudo systemctl enable --now sigcurl-node
-# Put Caddy (apt install caddy) in front, with deploy/Caddyfile.
+# The node serves https on port 443 itself, with a certificate on its own
+# key that clients pin: no TLS proxy, CA or domain needed.
 [Unit]
 Description=sigcurl/witcurl record and witness node
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/bin/sh -c 'exec /usr/bin/sigcurl node --dir /var/lib/sigcurl-node --port 8080 --host 127.0.0.1 --trust-proxy loopback $(for p in $NODE_PEERS; do printf " --peer %%s" "$p"; done)'
+ExecStart=/bin/sh -c 'exec /usr/bin/sigcurl node --dir /var/lib/sigcurl-node --port 443 --host 0.0.0.0 $(for p in $NODE_PEERS; do printf " --peer %%s" "$p"; done)'
 Environment=NODE_PEERS=
 DynamicUser=yes
 StateDirectory=sigcurl-node
@@ -28,7 +29,9 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=no
 SystemCallArchitectures=native
-CapabilityBoundingSet=
+# port 443, and nothing else
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 
 [Install]
 WantedBy=multi-user.target

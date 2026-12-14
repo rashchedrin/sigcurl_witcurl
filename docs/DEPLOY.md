@@ -11,7 +11,9 @@ off together.
 - **Small:** Node.js and about 100 MB of RAM. Nothing runs scripts, so there is no bubblewrap, Bend2 or Bun.
 - **Always on:** tree heads are re-signed every 30 seconds, nodes gossip, and witnessed URLs are re-checked every 10 minutes.
 - **A persistent disk** for the log, its signing key and published releases. 1 GB is plenty at first.
-- **HTTPS** on a public name.
+- **A public IP and port 443.** The node serves https itself, with a
+  self-signed certificate on its own key; clients pin that key, so no domain,
+  CA or TLS proxy is needed.
 
 **Serverless doesn't fit.** A node keeps an append-only log and a long-lived
 signing key on disk, and runs timers. Functions-as-a-service give none of
@@ -50,9 +52,11 @@ Some limits to know:
 - **Fallback:** if either provider drops out, use Fly.io (≈ $2.35/month,
   below) for that node.
 
-No domain is needed. Without one, a node is called `<ip>.sslip.io`, a free
-name that resolves to its own IP, and Caddy gets a real certificate for it.
-A domain of your own is nicer and can be added later.
+No domain, DNS service or certificate authority is needed. A node is
+`https://<ip>`: it serves TLS with a certificate on its own signing key, and
+clients accept it only if it carries the key they added with `sigcurl log
+add` (pinning, as SSH does). Every reply is signed by that key anyway, so
+TLS only keeps the traffic private; it was never what clients trusted.
 
 ### Node 1: Google Cloud e2-micro (script does everything)
 
@@ -69,9 +73,8 @@ A domain of your own is nicer and can be added later.
    deploy/gcp.sh
    ```
    The script creates the VM with the free settings: e2-micro, us-central1,
-   30 GB standard disk. It opens ports 80 and 443, copies the repository
-   over SSH, and starts the node behind Caddy. At the end it prints the
-   node's URL and public key.
+   30 GB standard disk. It opens port 443, copies the repository over SSH,
+   and starts the node. At the end it prints the node's URL and public key.
 
 ### Node 2: Oracle Cloud Ampere A1 (create in the console, script deploys)
 
@@ -86,14 +89,14 @@ A domain of your own is nicer and can be added later.
    - **Networking:** let it create a new VCN and subnet, and assign a
      public IPv4 address.
    - **SSH key:** paste the public key from `~/.ssh/sigcurl_nodes.pub`.
-3. In the instance's subnet → Security List, add two Ingress Rules from
-   source 0.0.0.0/0: TCP port 80 and TCP port 443.
+3. In the instance's subnet → Security List, add an Ingress Rule from
+   source 0.0.0.0/0: TCP port 443.
 4. Run:
    ```bash
    deploy/remote.sh ubuntu@<public-ip>
    ```
-   The script also opens 80 and 443 in Ubuntu's own iptables, which
-   Oracle's images close.
+   The script also opens 443 in Ubuntu's own iptables, which Oracle's
+   images close.
 
 ## Paid alternative: Fly.io
 
@@ -107,22 +110,17 @@ fly deploy -c deploy/fly.toml
 fly logs -c deploy/fly.toml | grep key        # the node's public key
 ```
 
-The node is then at `https://sigcurl-node2.fly.dev`.
+The node is then at `https://sigcurl-node2.fly.dev`. Fly terminates TLS at
+its edge with a CA certificate, so this is the one setup where clients check
+a CA instead of the node's key; replies are still signed by the node.
 
-## Manual VM setup (any provider, with your own domain)
+## Manual VM setup (any provider, or a machine at home)
 
-1. Create an Ubuntu 24.04 VM and allow HTTP and HTTPS traffic to it.
-2. Point a DNS name at its external IP, for example `node1.example.org`.
-3. On the VM:
-   ```bash
-   git clone https://github.com/rashchedrin/sigcurl_witcurl && cd sigcurl_witcurl
-   sudo NODE_DOMAIN=node1.example.org deploy/install-vm.sh
-   ```
-   The repository is private for now, so clone it with a deploy key, or
-   use `deploy/remote.sh ubuntu@<ip> --domain node1.example.org` from your
-   machine instead. The script installs Docker from Ubuntu's archive and
-   starts the node behind Caddy, which takes care of the certificate. At the
-   end it prints the node's **public key**.
+1. Create an Ubuntu 24.04 VM and allow TCP 443 to it.
+2. From your machine: `deploy/remote.sh ubuntu@<ip>`. It copies the
+   repository over SSH, installs Docker from Ubuntu's archive and starts the
+   node on port 443. At the end it prints the node's **public key**.
+   Without Docker: install the `.deb` and use `deploy/sigcurl-node.service`.
 
 ## Connect them, then use them
 
@@ -130,8 +128,8 @@ The node is then at `https://sigcurl-node2.fly.dev`.
    key.
    - Re-run each deploy with the other node as its peer:
      ```bash
-     deploy/gcp.sh --peers "https://<node2-ip-dashed>.sslip.io=<key2>"
-     deploy/remote.sh ubuntu@<node2-ip> --peers "https://<node1-ip-dashed>.sslip.io=<key1>"
+     deploy/gcp.sh --peers "https://<node2-ip>=<key2>"
+     deploy/remote.sh ubuntu@<node2-ip> --peers "https://<node1-ip>=<key1>"
      ```
    - On Fly instead:
      ```bash
@@ -139,9 +137,8 @@ The node is then at `https://sigcurl-node2.fly.dev`.
      ```
 2. **Point a client at both:**
    ```bash
-   sigcurl log add https://node1.example.org <key1>
-   sigcurl log add https://sigcurl-node2.fly.dev <key2>
-   sigcurl quorum 2
+   sigcurl log add https://<node1-ip> <key1>
+   sigcurl log add https://<node2-ip> <key2>
    ```
 3. **Ship the pair as the default** in the packages' `config.json`, so new
    users start with them.
@@ -152,6 +149,11 @@ The node is then at `https://sigcurl-node2.fly.dev`.
   minute at most. The rate limits cap this at 600 fetches an hour per node.
 - **Disk:** the log grows with use. The defaults cap blobs at 10 GB per node
   (`--disk-quota-gb`).
+- **Moving existing nodes off Caddy.** Nodes deployed before this change sit
+  behind Caddy at `https://<ip-dashed>.sslip.io`. Re-run `deploy/remote.sh`
+  (or `gcp.sh`): the node keeps its key and log, and is then at
+  `https://<ip>`. Clients replace the old URL with `sigcurl log add
+  https://<ip> <same key>` and remove the old entry from `config.json`.
 - **The signing key is the node.** It is `log-key.json` in the data volume.
   Back it up somewhere offline. If it leaks, the node must be replaced and
   its key removed from every client's config.

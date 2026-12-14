@@ -6,10 +6,11 @@ class Sigcurl < Formula
   homepage "https://github.com/rashchedrin/sigcurl_witcurl"
   url "https://github.com/rashchedrin/sigcurl_witcurl/releases/download/v0.1.0/sigcurl-0.1.0.tar.gz"
   sha256 "FILL_FROM_RELEASE_SHA256SUMS"
-  license :cannot_represent # until a license is chosen
+  license "Apache-2.0"
 
   depends_on :linux
   depends_on "bubblewrap"
+  depends_on "curl"
   depends_on "node"
   depends_on "shellcheck" => :recommended
 

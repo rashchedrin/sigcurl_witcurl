@@ -10,6 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { keyId, sha256hex } from "./crypto.ts";
+import { nodeFetch, registerPins } from "./tls.ts";
 import * as Core from "./core.ts";
 import { entryBytes, entryHash, replayKeys, shapeError, sigOk, sthOk, type Envelope, type PublishBody, type STH, type WithdrawBody } from "./events.ts";
 import * as M from "./merkle.ts";
@@ -18,7 +19,20 @@ import { moderation, type Mark } from "./moderation.ts";
 export type LogConf = { url: string; key: string };
 // settle_s: how long a version must be the only thing witnesses see at a
 // URL before witcurl runs it (an hour by default)
+// quorum: how many logs must agree; 0 means automatic (quorumOf)
 export type Config = { logs: LogConf[]; quorum: number; max_age_s: number; settle_s?: number };
+
+// The quorum in force. Automatic by default: every configured log when
+// there are three or fewer, two thirds of them beyond that. A log that is
+// down or blocked then makes sigcurl and witcurl refuse instead of quietly
+// counting on fewer, which a network attacker could arrange.
+export function quorumOf(cfg: Config): number {
+  if (cfg.quorum > 0) return cfg.quorum;
+  const n = cfg.logs.length;
+  return n <= 3 ? Math.max(n, 1) : Math.ceil((2 * n) / 3);
+}
+
+export const DEFAULT_MAX_AGE_S = 600;
 export type LockEntry = { publisher: string; version: number; content: string; event: string };
 export type Lock = { packages: Record<string, LockEntry> };
 
@@ -39,7 +53,10 @@ export class Home {
     fs.renameSync(p + ".tmp", p);
   }
   config(): Config {
-    return this.read("config.json", { logs: [], quorum: 2, max_age_s: 3600 });
+    const c = this.read<Config>("config.json", { logs: [], quorum: 0, max_age_s: DEFAULT_MAX_AGE_S });
+    // https to a log is pinned to the log's key (src/tls.ts)
+    registerPins(c.logs);
+    return c;
   }
   setConfig(c: Config): void {
     this.write("config.json", c);
@@ -93,7 +110,7 @@ export async function readCapped(r: Response, max: number): Promise<Buffer> {
 }
 
 async function getJson<T>(url: string): Promise<T> {
-  const r = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+  const r = await nodeFetch(url, { signal: AbortSignal.timeout(30_000) });
   if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
   return JSON.parse((await readCapped(r, 64 << 20)).toString()) as T;
 }
@@ -166,7 +183,7 @@ export async function gossip(views: View[]): Promise<string[]> {
     if (!v.ok || !v.sth) continue;
     for (const n of views) {
       try {
-        await fetch(`${n.conf.url}/v1/gossip`, { method: "POST", body: JSON.stringify(v.sth), headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(15_000) });
+        await nodeFetch(`${n.conf.url}/v1/gossip`, { method: "POST", body: JSON.stringify(v.sth), headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(15_000) });
         const { sths } = await getJson<{ sths: STH[] }>(`${n.conf.url}/v1/gossip?log=${v.id}`);
         for (const s of sths) {
           if (!sthOk(s, v.conf.key) || s.size > v.sth.size) continue;
@@ -292,7 +309,7 @@ export async function resolve(home: Home, name: string, opts: ResolveOpts = {}):
     return done();
   }
   if (cands.length > 1) notes.push(`logs disagree on ${name}: ${cands.map(([h, c]) => `v${(c.e.body as PublishBody).version} (${c.views.length} logs)`).join(", ")}`);
-  const withQuorum = cands.find(([, c]) => c.views.length >= cfg.quorum);
+  const withQuorum = cands.find(([, c]) => c.views.length >= quorumOf(cfg));
   const [hash, chosen] = withQuorum ?? cands[0];
   const ev = chosen.e;
   const b = ev.body as PublishBody;
@@ -300,7 +317,7 @@ export async function resolve(home: Home, name: string, opts: ResolveOpts = {}):
   // a pinned version or hash asks for that release, so only latest needs the newest
   checks.quorum = withQuorum !== undefined && (opts.version !== undefined || opts.content !== undefined || cands[0][0] === hash);
   if (withQuorum && cands[0][0] !== hash) notes.push(`a newer v${(cands[0][1].e.body as PublishBody).version} lacks a quorum; not taking it, and not taking an older one either`);
-  checks.fresh = problems.length === 0 && views.filter((v) => v.ok).length >= cfg.quorum;
+  checks.fresh = problems.length === 0 && views.filter((v) => v.ok).length >= quorumOf(cfg);
   checks.sig = sigOk(ev);
 
   // inclusion: a Merkle proof from each agreeing log, against its verified head
@@ -349,7 +366,7 @@ export async function resolve(home: Home, name: string, opts: ResolveOpts = {}):
   let blob: Buffer | undefined;
   for (const v of good) {
     try {
-      const r = await fetch(`${v.conf.url}/v1/blob/${b.content}`, { signal: AbortSignal.timeout(60_000) });
+      const r = await nodeFetch(`${v.conf.url}/v1/blob/${b.content}`, { signal: AbortSignal.timeout(60_000) });
       if (!r.ok) continue;
       const data = await readCapped(r, b.size);
       if (sha256hex(data) === b.content) {

@@ -3,9 +3,13 @@
 **`curl … | sh` runs whatever a server hands you, right now, with your permissions. These two tools make it run only what anyone can check.**
 
 ```bash
-sigcurl acme/installer | sh                  # runs only what the author signed and several public record servers confirm
-witcurl https://example.com/install.sh | sh  # runs only if a pool of witness servers downloaded the very same bytes, and saved a signed record of it
+sigcurl run acme/installer                   # runs only what the author signed and several public record servers confirm
+witcurl run https://example.com/install.sh   # runs only if a pool of witness servers downloaded the very same bytes, and saved a signed record of it
 ```
+
+`run` runs the script in a sandbox. The drop-in form `witcurl URL | sh`
+(or `sigcurl cat name | sh`) makes the same checks, but then your shell runs
+the script with your full permissions, outside the sandbox.
 
 ## The job
 
@@ -44,12 +48,13 @@ of witness servers**, run by different people, downloads the same URL at
 the same time. Each one signs what it got and adds it to a public record.
 
 - **Runs only if every witness server got exactly the bytes you got.** A script aimed at you alone is blocked, and you keep the proof.
+- **Witnesses look like you.** You and the witness servers all fetch with the system `curl`, so the site sees the same User-Agent, headers and TLS handshake as from `curl | sh`, at random moments. What is left to tell them apart is their address; see [the threat model](docs/DESIGN.md#threat-model).
 - **A quick swap never runs.** The witness servers keep checking the URL, and a new version must stay unchanged for an hour before it runs. Honest updates just wait it out, even when a CDN rolls them out unevenly. A swap that comes and goes stays on record.
 - **The record is public.** `witcurl prove script.sh` shows which URL served these exact bytes, when, and which witness servers saw it. Nobody can forge that.
 
 ### Both
 
-- **Sandboxed by default**: no network, no home directory, read-only system.
+- **Sandboxed with `run`**: no network, no home directory, read-only system. Piping into `sh` skips the sandbox, and both tools warn when you do.
 - **Nested `curl | sh` is rewritten** to witcurl at every level. `witcurl rewrite ./ --write` fixes your own scripts and Dockerfiles.
 - **The decision to run is machine-checked.** It is made by a small core written in [Bend2](https://github.com/bendlang/bend). Fifteen laws are proven about it, such as "nothing runs unless every check passed", "a revoked key never comes back" and "a short-lived swap never runs". The proofs are then rechecked by a kernel proven correct in Lean.
 
@@ -74,7 +79,6 @@ one machine. Nothing has been deployed for real users.
 - Packaging written for `.deb`, PPA, Snap, Homebrew, AUR and Nix, plus CI and signed releases. See [docs/PACKAGING.md](docs/PACKAGING.md).
 
 **Still to do**
-- **Choose a license.** Nothing can be distributed without one.
 - **Run real record and witness servers**, at least two, at different providers. The deployment is ready, on Google Cloud's and Oracle's Always Free tiers for $0 a month, with Fly.io as a paid fallback ([docs/DEPLOY.md](docs/DEPLOY.md)). Then ship them as the default list.
 - **First release** (`v0.1.0` tag), then publish to the package managers. Those steps need accounts: Launchpad, Snap Store, a Homebrew tap, AUR, nixpkgs.
 - **Test the packages on Node 20 and 22.** CI uses Node 24; development uses Node 26.
@@ -94,3 +98,7 @@ one machine. Nothing has been deployed for real users.
 Put `bin/` on your `PATH` to get the `sigcurl` and `witcurl` commands.
 
 **More:** [design, guarantees and threat model](docs/DESIGN.md) · [packaging and distribution](docs/PACKAGING.md) · [deploying nodes](docs/DEPLOY.md) · [how Bend2 was installed without `curl | sh`](INSTALL.md)
+
+## License
+
+[Apache License 2.0](LICENSE).

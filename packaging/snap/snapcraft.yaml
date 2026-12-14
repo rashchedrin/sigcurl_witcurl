@@ -13,7 +13,7 @@ description: |
   same bytes and recorded it. Requires bubblewrap on the host.
 grade: devel
 confinement: classic
-license: Proprietary # until a license is chosen
+license: Apache-2.0
 
 apps:
   sigcurl:

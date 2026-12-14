@@ -30,6 +30,7 @@ case "${1:-}" in
     check() { if command -v "$1" >/dev/null 2>&1; then printf '  ok       %-11s %s\n' "$1" "$2"; else printf '  MISSING  %-11s %s  (%s)\n' "$1" "$2" "$3"; [ "$4" = required ] && ok=1; fi; return 0; }
     check node       "runs sigcurl and witcurl"          "sudo apt install nodejs (24+)" required
     check bwrap      "the sandbox"                     "sudo apt install bubblewrap" required
+    check curl       "fetching scripts (witcurl)"      "sudo apt install curl" required
     check shellcheck "--lint (warn by default)"        "sudo apt install shellcheck" optional
     [ -x "$BUN" ] && echo "  ok       bun         Bend2 (./run.sh laws, build-core)" || echo "  MISSING  bun         Bend2 (see INSTALL.md)"
     [ -d "$LEAN_BIN" ] && echo "  ok       lean        --verdict (./run.sh laws)" || echo "  MISSING  lean        --verdict (see INSTALL.md)"

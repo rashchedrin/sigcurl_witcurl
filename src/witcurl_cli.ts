@@ -164,6 +164,8 @@ export async function main(argv: string[]): Promise<number> {
       const r = await witnessed(home, a, cmd);
       const body = r.verdict.run ? prepare(r.body, flag(a, "no-rewrite") !== "1") : null;
       if (!body || !lintGate(body, lintMode(flag(a, "lint")))) return 1;
+      // a pipe hands the script to a shell outside the sandbox: say so
+      if (!process.stdout.isTTY) console.error("witcurl: verified, but `| sh` runs it with your full permissions, outside the sandbox; `witcurl run ...` runs it sandboxed");
       process.stdout.write(body);
       return 0;
     }

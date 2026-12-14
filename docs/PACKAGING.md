@@ -58,9 +58,7 @@ an artifact nobody can check.
 
 ## Before the first public release
 
-1. **Choose a license.** Nothing can go into a distribution without one.
-   Apache-2.0 matches Bend2; MIT is simpler. The packaging files say "TBD"
-   until then.
+1. ~~Choose a license.~~ Done: Apache-2.0 ([LICENSE](../LICENSE)), in every packaging file.
 2. Run the CI on GitHub once and fix what it finds: user namespaces on the
    runner, Node versions.
 3. Tag `v0.1.0`. The release workflow publishes the tarball, the `.deb`,

@@ -11,7 +11,7 @@ import { spawn } from "node:child_process";
 import type { AddressInfo } from "node:net";
 
 import { generateKey, keyId, sha256hex } from "../src/crypto.ts";
-import { Home, type Config } from "../src/client.ts";
+import { Home, quorumOf, type Config } from "../src/client.ts";
 import { witcurl, mark, prove, rate, setModerators } from "../src/witcurl.ts";
 import { LogNode } from "../src/node.ts";
 import { seal, type WitnessBody } from "../src/events.ts";
@@ -46,7 +46,9 @@ function startSite(): Promise<string> {
     const m = u.pathname.match(/^\/s\/([a-z-]+)\.sh$/);
     if (!m || !mode.has(m[1])) return void res.writeHead(404).end();
     const k = m[1];
-    const node = (req.headers["user-agent"] ?? "").startsWith("witcurl-witness");
+    // witnesses fetch with curl, exactly like a user: only their address
+    // tells them apart (the nodes here fetch from 127.0.0.2)
+    const node = req.socket.remoteAddress === "127.0.0.2" || req.socket.remoteAddress === "::ffff:127.0.0.2";
     const h = hits.get(k) ?? { client: 0, node: 0 };
     if (node) h.node++;
     else h.client++;
@@ -76,10 +78,10 @@ function home(conf: Partial<Config> = {}): Home {
 before(async () => {
   site = await startSite();
   INNER = `#!/bin/sh\necho inner ran\ncurl -fsSL ${site}/s/third.sh | sh\n`;
-  for (const k of ["plain", "again", "targeted", "liar", "unendorsed", "modded", "rep", "outer", "inner", "third", "self", "upd-a", "upd-b", "upd-c", "upd-d"]) mode.set(k, "none");
+  for (const k of ["plain", "again", "targeted", "liar", "unendorsed", "modded", "rep", "outer", "inner", "third", "self", "upd-a", "upd-b", "upd-c", "upd-d", "upd-e"]) mode.set(k, "none");
   mode.set("targeted", "client");
   mode.set("liar", "first-node");
-  for (let i = 0; i < 3; i++) nodes.push(new LogNode(path.join(tmp, `log${i}`), [], { allowPrivate: true, powBits: 8, limitScale: 1000 }));
+  for (let i = 0; i < 3; i++) nodes.push(new LogNode(path.join(tmp, `log${i}`), [], { allowPrivate: true, powBits: 8, limitScale: 1000, fetchIface: "127.0.0.2", jitterMs: 0 }));
   const urls: string[] = [];
   for (const n of nodes) {
     const s = await n.listen(0, "127.0.0.1", 0);
@@ -254,11 +256,19 @@ test("the user keeps the bytes; prove shows which logs witnessed them", async ()
 });
 
 // writes a history of witnesses for url: [node index, content, minutes ago]
+// (each node's clock is set back while it logs, as if it had witnessed then:
+// a node refuses a witness far from its own clock)
 function past(url: string, rows: [number, string, number][]): void {
   for (const [i, content, ago] of rows) {
     const n = nodes[i];
-    const body: WitnessBody = { kind: "witness", url, content, size: 1, signer: n.key.pub, time: Date.now() - ago * 60_000 };
-    n.submit(seal(body, n.key.priv));
+    const t = Date.now() - ago * 60_000;
+    const body: WitnessBody = { kind: "witness", url, content, size: 1, signer: n.key.pub, time: t };
+    n.now = () => t;
+    try {
+      n.submit(seal(body, n.key.priv));
+    } finally {
+      n.now = Date.now;
+    }
   }
 }
 
@@ -296,4 +306,23 @@ test("updates versus swaps: a version that flashed for a few minutes blocks, and
   const r = await witcurl(h, d);
   assert.equal(r.verdict.run === false && r.verdict.code, 5);
   assert.match(r.notes.join("\n"), /swap: another version/);
+});
+
+test("a node cannot backdate a witness: peers refuse it, and one node alone never makes a version settle", async () => {
+  const n = nodes[0];
+  const late: WitnessBody = { kind: "witness", url: `${site}/s/upd-e.sh`, content: sha256hex(GOOD), size: 1, signer: n.key.pub, time: Date.now() - 120 * 60_000 };
+  assert.match(nodes[1].check(seal(late, n.key.priv)) ?? "", /too far from this node's clock/);
+  // node 0 lies about its clock and logs, in its own log, that it saw this version two hours ago
+  const e = `${site}/s/upd-e.sh`;
+  past(e, [[0, sha256hex(GOOD), 120]]);
+  const r = await witcurl(home({ settle_s: 3600 }), e);
+  assert.equal(r.verdict.run === false && r.verdict.code, 5, r.notes.join(" / "));
+});
+
+test("a quorum of 0 means automatic: every log, up to three", () => {
+  const logs = (k: number) => Array.from({ length: k }, (_, i) => ({ url: `http://x${i}`, key: "00".repeat(32) }));
+  assert.equal(quorumOf({ logs: logs(2), quorum: 0, max_age_s: 600 }), 2);
+  assert.equal(quorumOf({ logs: logs(3), quorum: 0, max_age_s: 600 }), 3);
+  assert.equal(quorumOf({ logs: logs(6), quorum: 0, max_age_s: 600 }), 4);
+  assert.equal(quorumOf({ logs: logs(6), quorum: 2, max_age_s: 600 }), 2);
 });

@@ -26,7 +26,7 @@ after(() => {
 
 let n = 0;
 function node(opts = {}): LogNode {
-  return new LogNode(path.join(tmp, `n${n++}`), [], { powBits: 8, limitScale: 1000, ...opts });
+  return new LogNode(path.join(tmp, `n${n++}`), [], { powBits: 8, limitScale: 1000, jitterMs: 0, ...opts });
 }
 
 // a publisher with a genesis and a signing key on node x
@@ -209,7 +209,7 @@ test("redirects to another host are charged to that host's budget; endorsement p
   const base = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
   // a page used for endorsement may not redirect away
   await assert.rejects(guardedGet(`${base}/away.sh`, { allowPrivate: true, sameHost: true }), /another host/);
-  const desk = new WitnessDesk(true);
+  const desk = new WitnessDesk(true, {}, 0);
   // a script redirecting to a release host is fetched, and that host is charged
   const got = await desk.fetch(`${base}/away.sh`);
   assert.match(got.body.toString(), /release host/);

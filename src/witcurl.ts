@@ -12,8 +12,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { sha256hex } from "./crypto.ts";
+import { nodeFetch } from "./tls.ts";
 import * as Core from "./core.ts";
-import { gossip, readCapped, syncLog, type Home, type View } from "./client.ts";
+import { gossip, quorumOf, readCapped, syncLog, type Home, type View } from "./client.ts";
 import { entryBytes, sigOk, type Envelope, type WitnessBody } from "./events.ts";
 import * as M from "./merkle.ts";
 import { guardedGet, WINDOW_MS } from "./witness.ts";
@@ -41,7 +42,7 @@ export const DEFAULT_SETTLE_S = 3600;
 // appeared reads as an uneven rollout (CDN caches), not as a revert
 
 async function post<T>(url: string, v: unknown): Promise<T> {
-  const r = await fetch(url, { method: "POST", body: JSON.stringify(v), headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(60_000) });
+  const r = await nodeFetch(url, { method: "POST", body: JSON.stringify(v), headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(60_000) });
   const j = JSON.parse((await readCapped(r, 64 << 20)).toString()) as T & { error?: string };
   if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`);
   return j;
@@ -55,7 +56,8 @@ export async function witcurl(home: Home, url: string, opts: WitcurlOpts = {}): 
   const now = opts.now ?? Date.now();
   const notes: string[] = [];
   // our own copy first: the one we would run
-  const { body } = await guardedGet(url, { allowPrivate: true, userAgent: "witcurl/1" });
+  // fetched by curl, as `curl -fsSL URL` would, through your proxy if you set one
+  const { body } = await guardedGet(url, { allowPrivate: true, proxyEnv: true });
   const own = sha256hex(body);
 
   // every node fetches it too, and signs and logs what it saw
@@ -91,7 +93,7 @@ export async function witcurl(home: Home, url: string, opts: WitcurlOpts = {}): 
     const index = v.entries.findIndex((e) => e.sig === w.sig);
     if (index < 0) continue;
     try {
-      const r = await fetch(`${node}/v1/proof/inclusion?index=${index}&size=${v.sth!.size}`, { signal: AbortSignal.timeout(15_000) });
+      const r = await nodeFetch(`${node}/v1/proof/inclusion?index=${index}&size=${v.sth!.size}`, { signal: AbortSignal.timeout(15_000) });
       const { proof } = JSON.parse((await readCapped(r, 64 << 20)).toString()) as { proof: string[] };
       if (M.verifyInclusion(index, v.sth!.size, M.leafHash(entryBytes(w)), proof.map((x) => Buffer.from(x, "hex")), Buffer.from(v.sth!.root, "hex"))) logged++;
     } catch {
@@ -119,7 +121,8 @@ export async function witcurl(home: Home, url: string, opts: WitcurlOpts = {}): 
   // updates versus swaps: what every node has seen at this URL, over time
   const settleMs = (cfg.settle_s ?? DEFAULT_SETTLE_S) * 1000;
   const obs = history(views.filter((v) => v.ok), url, cfg.logs.map((l) => l.key));
-  const obsIds = obs.map((o) => ({ hash: idOf(o.content), time: o.time }));
+  const q = quorumOf(cfg);
+  const obsIds = anchored(obs, own, q).map((o) => ({ hash: idOf(o.content), time: o.time }));
   // the clock at decision time: the witnesses just made count as seen
   const at = opts.now ?? Date.now();
   let isSettled = Core.settled(obsIds, 0, at - settleMs);
@@ -129,7 +132,7 @@ export async function witcurl(home: Home, url: string, opts: WitcurlOpts = {}): 
     isSettled = true;
   }
 
-  const verdict = Core.witcurlDecide(0, ws, cfg.quorum, logged >= cfg.quorum, isFlagged, isSettled);
+  const verdict = Core.witcurlDecide(0, ws, q, logged >= q, isFlagged, isSettled);
   return { url, own, body, witnesses, logged, marks, verdict, notes };
 }
 
@@ -152,6 +155,19 @@ export function history(views: View[], url: string, nodeKeys: string[]): Seen[] 
     }
   }
   return out.sort((a, b) => a.time - b.time);
+}
+
+// A version counts as seen only from the moment a quorum of distinct nodes
+// had seen it: its earlier observations are moved to that moment. One node
+// alone, however it dates its witnesses, cannot make a version look old
+// enough to have settled. Other versions keep their times, so any one
+// node's sighting of something else still holds settling back.
+export function anchored(obs: Seen[], own: string, quorum: number): Seen[] {
+  const first = new Map<string, number>();
+  for (const o of obs) if (o.content === own && !first.has(o.node)) first.set(o.node, o.time);
+  const times = [...first.values()].sort((a, b) => a - b);
+  const confirmed = times.length >= quorum ? times[quorum - 1] : Number.MAX_SAFE_INTEGER;
+  return obs.map((o) => (o.content === own ? { ...o, time: Math.max(o.time, confirmed) } : o));
 }
 
 // what the history says about the version we got, in words

@@ -16,6 +16,7 @@ signed statement that `name@version` is the blob with this sha256.
 | Tool | For | Install |
 |---|---|---|
 | Node.js 24+ | sigcurl and witcurl themselves (no npm packages) | `sudo apt install nodejs` |
+| curl | every fetch of a witcurl script, by you and by the witness nodes | `sudo apt install curl` |
 | bubblewrap | the sandbox, and sandboxing ShellCheck | `sudo apt install bubblewrap` |
 | ShellCheck | `--lint` (optional; `--lint strict` requires it) | `sudo apt install shellcheck` |
 | Bun 1.4.5 + Bend2 | checking laws, rebuilding `core.mjs` (developers only) | see INSTALL.md |
@@ -39,8 +40,8 @@ A quick tour, on one machine:
 ```bash
 ./run.sh node --dir /tmp/l0 --port 7000 &      # prints its key
 ./run.sh node --dir /tmp/l1 --port 7001 &
-./run.sh log add http://127.0.0.1:7000 <key0>
-./run.sh log add http://127.0.0.1:7001 <key1>
+./run.sh log add https://127.0.0.1:7000 <key0>
+./run.sh log add https://127.0.0.1:7001 <key1>
 ./run.sh keygen root.json && ./run.sh genesis --root root.json   # prints the publisher id
 ./run.sh keygen sign.json && ./run.sh key add <sign-pubkey> --root root.json
 ./run.sh publish install.sh --name hello --version 1 --key sign.json --publisher <id>
@@ -51,6 +52,17 @@ A quick tour, on one machine:
 
 ## How it works
 
+- **Transport without CAs.** A node serves https itself, with a self-signed
+  certificate on its own Ed25519 log key. Clients and peers already hold that
+  key (`sigcurl log add`, `--peer url=key`) and accept the connection only if
+  the certificate carries it (pinning, as SSH does); a node behind a platform
+  that terminates TLS with a CA certificate (Fly.io) falls back to ordinary CA
+  checks. So a node needs no domain, DNS service, Let's Encrypt or TLS proxy:
+  `https://<ip>` is enough. TLS only keeps traffic private: every reply that
+  matters is signed by the node's key and checked anyway. Reusing that key
+  for TLS is safe because TLS 1.3 signs 64 spaces, a context string and a
+  transcript hash, and sigcurl signs `<domain>\n<json>`: no message is ever
+  valid as both.
 - **Content addressing.** An event names the artifact by its sha256. Any mirror
   can serve the bytes, and sigcurl rejects any bytes that don't hash to that value.
 - **Publisher signatures and keys.** A publisher is identified by its genesis
@@ -66,11 +78,15 @@ A quick tour, on one machine:
   - Indexes and the log's own policy checks are never trusted. Each event's
     name chain (the `prev` hash and a strictly rising version) and the key
     history are replayed locally.
-- **Quorum.** At least `quorum` logs (default 2) must name the same event as
+- **Quorum.** At least `quorum` logs must name the same event as
   the newest release. If a newer release lacks a quorum, sigcurl refuses rather
   than fall back to an older one, so a log that withholds updates (a "freeze")
   cannot pin you to an old version.
-- **Freshness.** sigcurl refuses STHs older than `max_age_s` (default 1h), STHs
+  The default quorum is automatic (`sigcurl quorum auto`): every configured
+  log when there are up to three, two thirds of them beyond that. A log that
+  is down or blocked then makes sigcurl refuse, instead of quietly counting
+  on fewer logs, which a network attacker could arrange.
+- **Freshness.** sigcurl refuses STHs older than `max_age_s` (default 10 min), STHs
   from the future, and logs that shrink.
 - **Gossip.** Every node keeps the STHs it has seen of every log. Nodes pull
   STHs from their peers and run consistency checks on them. Clients push their
@@ -90,7 +106,10 @@ A quick tour, on one machine:
   key is the bigger hammer: it cancels every release that key signed.
 - **Refuse by default.** A publisher must be in your trust store or your
   lockfile before anything runs.
-- **Sandbox.** The script runs under bubblewrap. By default it gets:
+- **Sandbox.** With `run`, the script runs under bubblewrap. (`sigcurl cat … | sh` and
+  `witcurl URL | sh` make the same checks, but your shell then runs the script
+  outside the sandbox; both print a warning when their output goes to a pipe.)
+  By default it gets:
   - fresh namespaces;
   - no network;
   - a read-only `/usr`;
@@ -177,8 +196,12 @@ separate from sigcurl on purpose, because its guarantees are weaker.
 roll the new version out unevenly. witcurl therefore runs a version only
 once it has *settled*: some observation of it at least an hour old
 (`settle_s` in the config) has been followed only by observations of it,
-from every node. Nodes re-check a witnessed URL every 10 minutes for 24
-hours, so the timeline is continuous.
+from every node. Nodes re-check a witnessed URL every 10 minutes on
+average, at random moments, for 24 hours, so the timeline is continuous.
+- **No node can backdate a version.** A node refuses any witness whose time
+  is more than 2 minutes off its own clock, its own and its peers'. And a
+  version counts as seen only from the moment a quorum of distinct nodes had
+  seen it, so one node's old-looking witness cannot make it settle.
 - An honest update just waits out the settling time. A mix of old and new
   during the rollout only delays it.
 - A version that flashes for a few minutes and disappears never settles.
@@ -189,6 +212,26 @@ hours, so the timeline is continuous.
 
 The law `settled_quiet` proves that a settled version is the only thing
 any witness saw at that URL from the cutoff on.
+
+**Witnesses look like users.** Every fetch, yours and the witnesses', is
+made by the system `curl` binary, not by Node: the site sees the User-Agent,
+headers, TLS handshake (JA3/JA4) and HTTP/2 settings of `curl -fsSL URL | sh`.
+A node waits a random 0 to 3 seconds before it fetches. The node checks the
+target's addresses itself and pins curl to them with `--resolve`, so the
+private-address guard still holds. A node can fetch from another local
+address (`--fetch-interface`) or through Tor (`--fetch-proxy
+socks5h://127.0.0.1:9050`), and witcurl honours your own `https_proxy` /
+`all_proxy` as curl does.
+
+What still tells a witness from a user is its **network address**: the nodes
+sit at known addresses. A site that recognises them can serve the same
+backdoor to the witnesses and to witcurl users, and a clean script to
+everyone else; witcurl then sees matching hashes. The signed witnesses of the
+backdoor stay in the logs, but only a comparison with what ordinary visitors
+get reveals it. Planned: witnesses that fetch over several paths (direct and
+Tor) and compare, opt-in canaries on home connections that fetch popular URLs
+as plain curl and raise an alarm on any difference, and nodes on many
+different networks.
 
 **What this buys you.** A site, CDN or MITM can no longer quietly serve a
 backdoor to just you: one differing witness blocks the run, and your copy is

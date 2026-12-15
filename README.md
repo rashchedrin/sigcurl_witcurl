@@ -60,7 +60,8 @@ the same time. Each one signs what it got and adds it to a public record.
 ### Both
 
 - **Sandboxed with `run`**: no network, no home directory, read-only system. Piping into `sh` skips the sandbox, and both tools warn when you do.
-- **Nested `curl | sh` is rewritten** to witcurl at every level. `witcurl rewrite ./ --write` fixes your own scripts and Dockerfiles.
+- **Everything an installer downloads is witnessed too.** `witcurl run --net URL` gives the script no network of its own, only a proxy: every download it makes, at any depth and by any program (the archive, the binary, the next script), is handed over only once the witnesses got the same bytes, by the same rules as the script itself. HTTPS is opened with a certificate authority made for this run, trusted only inside the sandbox; its key never touches the disk. Whatever nobody can witness (a POST, a `?query`, a token, a pinned certificate) is refused unless you say `--unwitnessed allow`. At the end you get the list of every connection, also saved in `~/.sigcurl/runs/`.
+- **Nested `curl | sh` is rewritten** to witcurl at every level (without `--net`). `witcurl rewrite ./ --write` fixes your own scripts and Dockerfiles.
 - **The decision to run is machine-checked.** It is made by a small core written in [Bend2](https://github.com/bendlang/bend). Fifteen laws are proven about it, such as "nothing runs unless every check passed", "a revoked key never comes back" and "a short-lived swap never runs". The proofs are then rechecked by a kernel proven correct in Lean.
 
 ## What it can't do
@@ -88,7 +89,7 @@ one machine. Nothing has been deployed for real users.
 - **First release** (`v0.1.0` tag), then publish to the package managers. Those steps need accounts: Launchpad, Snap Store, a Homebrew tap, AUR, nixpkgs.
 - **Test the packages on Node 20 and 22.** CI uses Node 24; development uses Node 26.
 - **An outside security review** of the TypeScript shell. The laws cover the decision core, not the code that feeds it.
-- **Small gaps:** a download saved to a file and run later (`curl -o x && sh x`) is not rewritten; a Windows or macOS sandbox.
+- **Small gaps:** without `--net`, a download saved to a file and run later (`curl -o x && sh x`) is not rewritten (with `--net` it is witnessed like any download); a Windows or macOS sandbox. With `--net`, an installer that asks an API whose answer changes on every request (a time, a download counter) is refused, since nobody can tell that from a targeted answer.
 
 ## Try it
 

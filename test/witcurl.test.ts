@@ -432,7 +432,7 @@ test("a url already witnessed and settled runs with no proof of work at all", as
 test("the watch list: per domain, per address a day, and a full list gives up the place paid for longest ago", async () => {
   const n = new LogNode(path.join(tmp, "watchcaps"), [], { allowPrivate: true, jitterMs: 0, refreshPowBits: 0, watchPowBits: 0, maxWatched: 3 });
   // the limits are the node's, not the fetching: every fetch answers at once
-  n.desk.fetch = async () => ({ body: Buffer.from("#!/bin/sh\n"), at: n.now() });
+  n.desk.fetch = async () => ({ head: Buffer.from("#!/bin/sh\n"), content: sha256hex("#!/bin/sh\n"), size: 10, at: n.now() });
   let t = Date.now() - 100 * 24 * 3600_000;
   n.now = () => t;
   const watch = (u: string, who = "203.0.113.1") => n.request(u, "watch", undefined, who);

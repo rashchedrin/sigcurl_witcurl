@@ -422,6 +422,85 @@ so is a version you have a copy of in `$SIGCURL_HOME/evidence/`. `--domain`
 and `--ip` list every URL at a site or an address, `--since` narrows it,
 `--raw` prints every witness, `--json` is for scripts.
 
+## Everything an installer downloads, witnessed (`run --net`)
+
+An installer is rarely the whole install. It works out the OS and
+architecture, downloads an archive or a binary from a release host or CDN,
+sometimes another script, and that may download more. Each of those is one
+server's word again, and the most important code arrives there, not in the
+script. Rewriting `curl | sh` catches only one shape of it (and not
+`curl -o x && sh x`, nor a binary that fetches its own plugins).
+
+`witcurl run --net URL` therefore gives the script **no network of its own**.
+The sandbox keeps its empty network namespace; its only way out is a relay on
+loopback (`127.0.0.1:3128`, run by Node inside the sandbox) to a unix socket
+of a proxy in witcurl, and `http_proxy`/`https_proxy` point there. A program
+that ignores those variables simply has no network.
+
+For each request the proxy decides:
+
+| Request | Default (`--unwitnessed refuse`) | `--unwitnessed allow` |
+|---|---|---|
+| a download (GET/HEAD of a plain URL) that the network witnessed: every witness got the installer's bytes, a quorum, provably logged, not flagged, settled | handed over | handed over |
+| a download the witnesses saw differently, too few of them, flagged by a trusted moderator, or not settled | **refused** (403) | **refused** |
+| what nobody can witness: a POST, a URL with `?query` or `#fragment`, a request with a cookie, token or `Upgrade` | refused | let through, recorded with the hash of the answer |
+| HTTPS from a program that will not take the run's certificate (pins its own, or brings its own CA list) | no connection, recorded | no connection the first time; later ones to that host tunnelled as they are, recorded |
+| a tunnel that is not HTTP at all | closed, recorded | tunnelled, recorded |
+| a site error (404, timeout) | the error, no bytes | the same |
+
+Every download goes through the very function that checks the script, with
+the same quorum and settling rules; `--accept-fresh` applies to all of them.
+Redirects are followed by witcurl and by each witness, so the short-lived
+signed URLs of release hosts (GitHub's `objects.githubusercontent.com?...`)
+never reach the installer: it gets the bytes for the URL it asked for. The
+same URL asked twice in one run gets one answer.
+
+**HTTPS without touching your system.** For each run witcurl makes a new
+certificate authority (ECDSA P-256, valid a day). Its key exists only in the
+witcurl process and dies with it; it is never written to disk. Its
+certificate is bind-mounted inside the sandbox over every usual CA list path
+(`/etc/ssl/certs/ca-certificates.crt`, `/etc/ssl/cert.pem`,
+`/etc/pki/tls/certs/ca-bundle.crt`) and named by `SSL_CERT_FILE`,
+`CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`,
+`GIT_SSL_CAINFO`, `PIP_CERT`, `AWS_CA_BUNDLE` and `CARGO_HTTP_CAINFO`. It is
+the *only* authority the sandbox trusts, since the script never talks to a
+real server anyway. Nothing outside the sandbox sees it. The proxy itself
+fetches with the system curl, like every witcurl fetch, so the site sees
+`curl` exactly as before.
+
+**The record.** Every connection, in order, with its verdict, the hash and
+size of what came back and how many witnesses agreed, is printed when the
+script ends and saved as JSON in `$SIGCURL_HOME/runs/`. The proxy sees
+requests, not processes: the list is the whole run's, in time order, not a
+tree by which program asked.
+
+**Large downloads.** Release archives are far past the 5 MB script limit.
+Nodes now hash a download as it streams in and keep none of it (only the
+first 256 KB, for the operator's optional archive), up to 512 MB
+(`--max-fetch-mb`), allowing up to 10 minutes while it moves faster than
+64 KB/s. That makes a node a bigger lever against a site, so bytes have
+budgets too: 4 GB an hour from one address, 32 GB an hour in all
+(`--fetch-gb-per-hour`), of which re-checks of watched URLs may use half.
+witcurl hands an installer at most 512 MB per download, and keeps an
+evidence copy of a download only when a witness disagreed (scripts, as
+before, always). Nodes older than this refuse anything past 5 MB, so a
+larger download is refused until they are redeployed.
+
+**What answers stay the same?** Static files do: release archives, binaries,
+scripts, checksums files, signature files. What changes on every request
+cannot be told from an answer aimed at you, so it is refused: API answers
+that carry a time, a counter or a rate limit (GitHub's
+`/repos/.../releases/latest` carries download counts), pages with a session
+or a CSRF token, anything signed per request. Installers that only ask an
+API for the latest version number break under the default; `--unwitnessed
+allow` does not help there, since those answers were witnessed and
+differed. Mirrors that pick a server by your location can split too; the
+witnesses then disagree and the download is refused.
+
+**Costs.** Each new URL costs the watch proof of work on each node (seconds),
+and counts against each node's limits on new URLs: 20 a day per client
+address, 50 per site. An installer with many downloads can hit them.
+
 ## ShellCheck (a linter, not a malware scanner)
 
 Before `cat`, `run` or `verify` hands over the bytes, sigcurl and witcurl run
@@ -488,9 +567,12 @@ Each nested witcurl rewrites what it hands out too, so this applies at every
 level, with no depth limit. Only loops are refused: a script whose hash
 is already running above it. `--no-rewrite` turns it off.
 
-With `run --net`, the sandbox gets a read-only sigcurl and a throwaway copy
-of your trust settings for the nested calls. Without `--net` the nested
-calls simply fail, so nothing runs unverified.
+With `run --net-direct`, the sandbox gets the host's network, a read-only
+sigcurl and a throwaway copy of your trust settings for the nested calls.
+Without a network the nested calls simply fail, so nothing runs
+unverified. With `run --net` the scripts are not rewritten: every download
+is witnessed by the proxy where it happens, which covers more than the
+rewrite can (see "Everything an installer downloads, witnessed").
 
 `witcurl rewrite <file-or-dir>` shows the same rewrite for your own files:
 - shell scripts;
@@ -533,9 +615,11 @@ Add `--write` to apply it. Downloads saved to a file and run later
   the publisher does, the publisher loses the identity. Keep root keys offline.
 - **Revocation lag.** Releases signed by a stolen key verify until the
   publisher revokes that key and the revocation reaches a log you read.
-- **Sandbox escapes.** bubblewrap shares the kernel. Granting `--net`, `--rw`
-  or `--ro` widens what the script can reach. Installers that need root don't
-  fit this model.
+- **Sandbox escapes.** bubblewrap shares the kernel. Granting `--net-direct`,
+  `--rw` or `--ro` widens what the script can reach; witcurl's `--net` gives
+  only witnessed downloads, but a script can still send data out in the
+  requests it makes (a URL path is a message), and with `--unwitnessed allow`
+  in anything it posts. Installers that need root don't fit this model.
 - **Unmonitored logs.** Nobody is alerted to a release they didn't make unless
   someone watches the logs. Publishers should watch their own names.
 - **Clock attacks** on the freshness window, and **DoS**: an unavailable
@@ -555,5 +639,5 @@ src/witcurl.ts      witcurl client, moderators        src/witness.ts   guarded f
 src/witcurl_cli.ts  the witcurl CLI                   bin/sigcurl, bin/witcurl  wrappers to put on PATH
 src/lint.ts       ShellCheck gate                 src/rewrite.ts   nested curl | sh to witcurl
 src/moderation.ts moderators, reputation          src/limits.ts    rate limits (Bend admit)
-src/pow.ts        proof of work
+src/pow.ts        proof of work                   src/mitm.ts      run --net: the witnessing proxy, the run's CA
 ```

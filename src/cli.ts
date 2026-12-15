@@ -64,6 +64,8 @@ Log node:
              [--denylist <file of sha256>] [--trust-proxy loopback|fly]   (behind a TLS proxy on this machine, or Fly.io)
              [--fetch-proxy socks5h://127.0.0.1:9050] [--fetch-interface <addr>]   (how witnesses
              fetch, with curl: through Tor, or from another local address)
+             [--max-fetch-mb 512] [--fetch-gb-per-hour 32]   (witcurl downloads: the largest one a
+             witness hashes as it streams, and all fetches an hour; 4 GB an hour from one address)
              [--keep-evidence 1 [--archive-moderator <pubkey>]...]   (an archive of your own:
              small text scripts, never served, kept past 90 days only for your moderators)
   sigcurl takedown <sha256> --node-dir <dir> --node <url> --reason <text>
@@ -298,6 +300,9 @@ export async function main(argv: string[]): Promise<number> {
         watchPowBits: num("watch-pow-bits", 1),
         maxWatched: num("max-watched", 1),
         maxBlob: num("max-blob-mb", 1 << 20),
+        // witcurl downloads: the largest one a witness fetches, and the node's hourly total
+        maxFetch: num("max-fetch-mb", 1 << 20),
+        fetchBytesPerHour: num("fetch-gb-per-hour", 1 << 30),
         diskQuota: num("disk-quota-gb", 1 << 30),
         publisherQuota: num("publisher-quota-mb", 1 << 20),
         keepEvidence: flag(a, "keep-evidence") === "1" ? true : undefined,

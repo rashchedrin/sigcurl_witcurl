@@ -41,7 +41,10 @@ export type WitcurlResult = {
 
 // onWait: told when a step will take a while (the proof of work to have a
 // node watch a new url)
-export type WitcurlOpts = { minReputation?: number; now?: number; keep?: boolean; acceptFresh?: boolean; onWait?: (msg: string) => void };
+// max: the largest body to accept (a script by default; witcurl's proxy
+// takes downloads up to MAX_DOWNLOAD); keepMax: the largest copy kept as
+// evidence when every witness agrees (a mismatch is always kept)
+export type WitcurlOpts = { minReputation?: number; now?: number; keep?: boolean; acceptFresh?: boolean; onWait?: (msg: string) => void; max?: number; keepMax?: number };
 
 // how far back info answers go: a week of a url's history is enough to see
 // what it served lately, and whether the version we got has settled
@@ -98,7 +101,7 @@ export async function witcurl(home: Home, url: string, opts: WitcurlOpts = {}): 
   rememberUrl(home, url);
   // our own copy first: the one we would run
   // fetched by curl, as `curl -fsSL URL` would, through your proxy if you set one
-  const { body } = await guardedGet(url, { allowPrivate: true, proxyEnv: true });
+  const { body } = await guardedGet(url, { allowPrivate: true, proxyEnv: true, ...(opts.max ? { max: opts.max } : {}) });
   const own = sha256hex(body);
 
   // 1. info, for free: what every node has seen at this url this week, each
@@ -159,7 +162,8 @@ export async function witcurl(home: Home, url: string, opts: WitcurlOpts = {}): 
   for (const x of witnesses) if (x.content !== own) notes.push(`${x.node} saw sha256 ${x.content}, you got ${own}`);
   // keep our own copy of every script we were served: the network keeps
   // only hashes, so the bytes are the user's to keep and to show later
-  if (opts.keep !== false) {
+  const differs = witnesses.some((x) => x.content !== own);
+  if (opts.keep !== false && (differs || body.length <= (opts.keepMax ?? Infinity))) {
     const dir = path.join(home.dir, "evidence");
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, own), body);

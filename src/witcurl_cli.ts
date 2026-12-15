@@ -12,13 +12,30 @@ import { alarms, deepAlarms, deepHistory, HIGH, urlHistory } from "./alarms.ts";
 import { witcurl, mark, moderators, prove, rate, reputation, scriptsOnPage, setModerators, type WitcurlResult } from "./witcurl.ts";
 import { lintGate, lintMode } from "./lint.ts";
 import { prepare, rewritePath } from "./rewrite.ts";
-import { runSandboxed } from "./sandbox.ts";
+import { runSandboxed, runWitnessed } from "./sandbox.ts";
+import { describe, WitnessProxy, type Conn } from "./mitm.ts";
+import { MAX_DOWNLOAD, MAX_SCRIPT } from "./witness.ts";
 
 const HELP = `witcurl: curl | sh, witnessed by the sigcurl log network
 
   witcurl <url> | sh                     fetch; print it only once the network
                                        witnessed the same bytes (else nothing)
   witcurl run <url> [--net] [--rw d] [-- args]   the same, run in the sandbox
+      --net              network for the script, witnessed: everything it
+                         downloads, at any depth and by any program, is let
+                         through only once the network witnessed the same
+                         bytes (the same check as the script itself); https
+                         is opened with a CA made for this run, trusted only
+                         inside the sandbox, its key never on disk. Every
+                         connection is listed, and saved in
+                         $SIGCURL_HOME/runs/
+      --unwitnessed refuse|allow   what nobody can witness (a POST, a URL
+                         with ?query, a cookie or token, a program that pins
+                         its certificate, a connection that is not HTTP):
+                         refused by default; allow lets it through, recorded.
+                         Bytes witnesses saw differently are never let through
+      --net-direct       the host's network as it is, nothing witnessed past
+                         the script (nested curl | sh still go through witcurl)
   witcurl check <url>                    the report only
       --page <url>       instead of <url>: the install page; witcurl finds
                          the curl | sh line on it (and asks, if there are
@@ -78,7 +95,7 @@ function parse(argv: string[]): Args {
     }
     if (x.startsWith("--")) {
       const k = x.slice(2);
-      const v = ["net", "no-rewrite", "write", "no-keep", "accept-fresh", "all", "json", "raw", "deep"].includes(k) ? "1" : argv[++i];
+      const v = ["net", "net-direct", "no-rewrite", "write", "no-keep", "accept-fresh", "all", "json", "raw", "deep"].includes(k) ? "1" : argv[++i];
       if (v === undefined) throw new Error(`${x} needs a value`);
       a.flags.set(k, [...(a.flags.get(k) ?? []), v]);
     } else a.pos.push(x);
@@ -132,12 +149,16 @@ async function fromPage(page: string, interactive: boolean): Promise<string> {
 
 const atTerminal = () => Boolean(process.stdin.isTTY && process.stdout.isTTY && process.stderr.isTTY);
 
+function witcurlOpts(a: Args) {
+  const min = flag(a, "min-reputation");
+  return { onWait: (m: string) => console.error(`witcurl: ${m}`), minReputation: min === undefined ? undefined : Number(min), keep: flag(a, "no-keep") !== "1", acceptFresh: flag(a, "accept-fresh") === "1" };
+}
+
 async function witnessed(home: Home, a: Args, url: string | undefined): Promise<WitcurlResult> {
   const page = flag(a, "page");
   if (!url && page) url = await fromPage(page, atTerminal());
   if (!url) throw new Error("witcurl <url>");
-  const min = flag(a, "min-reputation");
-  const r = await witcurl(home, url, { onWait: (m) => console.error(`witcurl: ${m}`), minReputation: min === undefined ? undefined : Number(min), keep: flag(a, "no-keep") !== "1", acceptFresh: flag(a, "accept-fresh") === "1" });
+  const r = await witcurl(home, url, witcurlOpts(a));
   report(r);
   return r;
 }
@@ -160,10 +181,27 @@ export async function main(argv: string[]): Promise<number> {
       return lintGate(r.body, lintMode(flag(a, "lint"))) ? 0 : 1;
     }
     case "run": {
+      const net = flag(a, "net") === "1";
+      const direct = flag(a, "net-direct") === "1";
+      if (net && direct) throw new Error("--net or --net-direct, not both");
+      const unw = flag(a, "unwitnessed") ?? "refuse";
+      if (unw !== "refuse" && unw !== "allow") throw new Error("--unwitnessed refuse|allow");
       const r = await witnessed(home, a, a.pos[1]);
-      const body = r.verdict.run ? prepare(r.body, flag(a, "no-rewrite") !== "1") : null;
+      // with the witnessed network every download is checked where it
+      // happens, so nested curl | sh need no rewriting (loops are still refused)
+      const body = r.verdict.run ? prepare(r.body, !net && flag(a, "no-rewrite") !== "1") : null;
       if (!body || !lintGate(body, lintMode(flag(a, "lint")))) return 1;
-      return runSandboxed(body, a.rest, { net: flag(a, "net") === "1", rw: a.flags.get("rw"), ro: a.flags.get("ro"), home: home.dir });
+      if (!net) return runSandboxed(body, a.rest, { net: direct, rw: a.flags.get("rw"), ro: a.flags.get("ro"), home: home.dir });
+      const o = witcurlOpts(a);
+      const proxy = new WitnessProxy({
+        unwitnessed: unw,
+        say: (l) => console.error(`witcurl net: ${l}`),
+        witness: (u) => witcurl(home, u, { ...o, max: MAX_DOWNLOAD, keepMax: MAX_SCRIPT }),
+      });
+      console.error(`witcurl: network through the witness proxy (unwitnessed: ${unw}); a CA for this run only`);
+      const code = await runWitnessed(body, a.rest, { rw: a.flags.get("rw"), ro: a.flags.get("ro"), proxy });
+      netReport(home, r, proxy.log, code);
+      return code;
     }
     case "prove": {
       // these bytes: which logs signed that some URL served them, and when
@@ -273,6 +311,20 @@ export async function main(argv: string[]): Promise<number> {
       return pipeOut(home, a, cmd);
     }
   }
+}
+
+// every connection the script made, directly or through anything it ran,
+// in order: on stderr, and as JSON in $SIGCURL_HOME/runs/
+function netReport(home: Home, root: WitcurlResult, log: Conn[], code: number): void {
+  const count = (k: Conn["result"]) => log.filter((c) => c.result === k).length;
+  const blocked = log.filter((c) => !c.passed).length;
+  const dir = path.join(home.dir, "runs");
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${root.own.slice(0, 12)}.json`);
+  fs.writeFileSync(file, JSON.stringify({ script: { url: root.url, sha256: root.own, witnesses: root.witnesses.filter((w) => w.content === root.own).length, quorum: root.quorum }, exit: code, connections: log }, null, 1));
+  console.error(`witcurl: ${root.url} made ${log.length} connection(s): ${count("witnessed")} witnessed, ${count("refused")} refused, ${count("unwitnessed")} not witnessable, ${count("error")} failed; ${blocked} kept from the script`);
+  for (const c of log) console.error(`  ${c.n}. ${describe(c)}`);
+  console.error(`witcurl: the list is saved in ${file}`);
 }
 
 // witcurl <url> | sh: the bytes on stdout, only once witnessed

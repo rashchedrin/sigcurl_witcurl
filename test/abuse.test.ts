@@ -212,7 +212,7 @@ test("redirects to another host are charged to that host's budget; endorsement p
   const desk = new WitnessDesk(true, {}, 0);
   // a script redirecting to a release host is fetched, and that host is charged
   const got = await desk.fetch(`${base}/away.sh`);
-  assert.match(got.body.toString(), /release host/);
+  assert.match(got.head.toString(), /release host/);
   assert.equal(victimHits, 1);
   let failed = 0;
   for (let i = 0; i < 40; i++) {

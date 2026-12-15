@@ -37,7 +37,7 @@ import { readCapped } from "./client.ts";
 import { Limiter, type Limit } from "./limits.ts";
 import { DEFAULT_POW_BITS, DEFAULT_REFRESH_POW_BITS, DEFAULT_WATCH_POW_BITS, needsPow, powOk, WITNESS_PROTOCOL, witnessPowOk } from "./pow.ts";
 import { InfoIndex, SINCE_STEP_MS, signAnswer, type AlarmsAnswer, type UrlAnswer, type UrlsAnswer } from "./info.ts";
-import { JITTER_MS, registrable, WitnessDesk } from "./witness.ts";
+import { BYTES_PER_HOUR, JITTER_MS, MAX_DOWNLOAD, registrable, WitnessDesk } from "./witness.ts";
 import * as M from "./merkle.ts";
 
 export const MAX_ENTRY = 8 * 1024;
@@ -79,6 +79,10 @@ export type NodeOpts = {
   fetchIface?: string;
   fetchProxy?: string;
   jitterMs: number;
+  // the largest download a witness fetches (hashed as it streams, never
+  // kept), and the bytes the node fetches an hour in all
+  maxFetch: number;
+  fetchBytesPerHour: number;
 };
 
 export const DEFAULTS: NodeOpts = {
@@ -99,6 +103,8 @@ export const DEFAULTS: NodeOpts = {
   limitScale: 1,
   jitterMs: JITTER_MS,
   trustProxy: false,
+  maxFetch: MAX_DOWNLOAD,
+  fetchBytesPerHour: BYTES_PER_HOUR,
 };
 
 // per client address, per minute
@@ -154,6 +160,9 @@ export class LogNode {
   constructor(dir: string, peers: Peer[] = [], opts: Partial<NodeOpts> | boolean = {}) {
     this.opts = { ...DEFAULTS, ...(typeof opts === "boolean" ? { allowPrivate: opts } : opts) };
     this.desk = new WitnessDesk(this.opts.allowPrivate, { iface: this.opts.fetchIface, proxy: this.opts.fetchProxy }, this.opts.jitterMs);
+    this.desk.maxFetch = this.opts.maxFetch;
+    this.desk.keepHead = this.opts.maxEvidence;
+    this.desk.bytesPerHour = this.opts.fetchBytesPerHour;
     this.dir = dir;
     this.peers = peers;
     fs.mkdirSync(path.join(dir, "blobs"), { recursive: true });
@@ -355,16 +364,17 @@ export class LogNode {
 
   // witcurl: fetch url (at most once per window) and log a signed witness of
   // what came back; the bytes go to the operator's archive only if kept
-  async witness(url: string): Promise<{ witness: Envelope; index: number }> {
+  // recheck: one of this node's own re-checks of a watched url
+  async witness(url: string, recheck = false): Promise<{ witness: Envelope; index: number }> {
     if (typeof url !== "string") throw new Error("bad url");
     const no = unwitnessable(url);
     if (no) throw new Error(no);
     url = normUrl(url);
-    const { body: data, at, ip } = await this.desk.fetch(url);
-    const content = sha256hex(data);
+    // a large download is hashed as it streams in: only its head is kept
+    const { head, content, size, at, ip } = await this.desk.fetch(url, recheck);
     // denied bytes are not witnessed, so witcurl cannot gather a quorum for them
     if (this.denied(content)) throw new Error("this content is on this log's denylist; not witnessed");
-    if (this.opts.keepEvidence && isShellText(data, this.opts.maxEvidence)) this.store(content, data);
+    if (this.opts.keepEvidence && size === head.length && isShellText(head, this.opts.maxEvidence)) this.store(content, head);
     // one witness per (url, content, window): repeated asks get the logged one
     const key = urlHash(url);
     for (const i of [...(this.witnessed.get(key) ?? [])].reverse()) {
@@ -372,7 +382,7 @@ export class LogNode {
       if (w.signer === this.key.pub && w.content === content && w.time === at) return { witness: this.entries[i], index: i };
     }
     // the public log holds the origin and the url's hash, never the url
-    const body: WitnessBody = { kind: "witness", origin: new URL(url).origin, url_hash: key, content, size: data.length, signer: this.key.pub, time: at, ...(ip ? { ip } : {}) };
+    const body: WitnessBody = { kind: "witness", origin: new URL(url).origin, url_hash: key, content, size, signer: this.key.pub, time: at, ...(ip ? { ip } : {}) };
     const r = this.submit(seal(body, this.key.priv));
     return { witness: this.entries[r.index], index: r.index };
   }
@@ -455,7 +465,7 @@ export class LogNode {
       if (!all && t < w.next) continue;
       w.next = this.nextCheck();
       try {
-        await this.witness(w.url);
+        await this.witness(w.url, true);
       } catch {
         // a down site or a spent budget just skips this round
       }

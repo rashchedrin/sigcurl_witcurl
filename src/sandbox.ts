@@ -3,10 +3,12 @@
 // a clean environment, and one writable work directory. Verification says
 // who published the bytes; the sandbox limits what those bytes can do.
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+
+import { RELAY, type WitnessProxy } from "./mitm.ts";
 
 export type SandboxOpts = {
   net?: boolean; // share the host network (off by default)
@@ -17,7 +19,18 @@ export type SandboxOpts = {
   // of the user's sigcurl home (so a script cannot edit the real trust
   // store); the rewritten calls carry their own SIGCURL_CHAIN
   witcurl?: { home: string };
+  // the witnessed network (mitm.ts): no network namespace of its own, only
+  // a relay on loopback to the proxy's socket in sockDir, and the run's CA
+  // (caFile) as the only certificate authority the sandbox trusts
+  proxy?: { sockDir: string; caFile: string };
 };
+
+// where the relay listens inside the sandbox
+export const PROXY_PORT = 3128;
+// every place programs look for the system's CA list, and the variables
+// that point elsewhere: inside the sandbox all of them name the run's CA
+const CA_PATHS = ["/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/cert.pem", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem"];
+const CA_VARS = ["SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO", "PIP_CERT", "AWS_CA_BUNDLE", "CARGO_HTTP_CAINFO"];
 
 const SIGCURL_DIR = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 
@@ -51,9 +64,24 @@ export function bwrapArgs(work: string, script: string, args: string[], o: Sandb
     a.push("--bind", o.witcurl.home, "/sigcurl-home", "--setenv", "SIGCURL_HOME", "/sigcurl-home");
     a.push("--setenv", "PATH", `${SIGCURL_DIR}/bin:${nodeRoot}/bin:/usr/local/bin:/usr/bin:/bin`);
   }
+  let relay: string[] = [];
+  if (o.proxy && !o.net) {
+    const nodeBin = fs.realpathSync(process.execPath);
+    const nodeRoot = path.dirname(path.dirname(nodeBin));
+    if (!nodeBin.startsWith("/usr/")) a.push("--ro-bind", nodeRoot, nodeRoot);
+    a.push("--bind", o.proxy.sockDir, "/run/witcurl");
+    for (const f of CA_PATHS) a.push("--ro-bind", o.proxy.caFile, f);
+    for (const v of CA_VARS) a.push("--setenv", v, CA_PATHS[0]);
+    a.push("--setenv", "SSL_CERT_DIR", "/etc/ssl/certs");
+    const proxy = `http://127.0.0.1:${PROXY_PORT}`;
+    for (const v of ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"]) a.push("--setenv", v, proxy);
+    a.push("--setenv", "no_proxy", "localhost,127.0.0.1");
+    a.push("--setenv", "WITCURL_SOCK", "/run/witcurl/proxy.sock", "--setenv", "WITCURL_PORT", String(PROXY_PORT));
+    relay = [nodeBin, "-e", RELAY];
+  }
   for (const d of o.ro ?? []) a.push("--ro-bind", path.resolve(d), path.resolve(d));
   for (const d of o.rw ?? []) a.push("--bind", path.resolve(d), path.resolve(d));
-  a.push(o.shell ?? "/bin/sh", "/work/" + script, ...args);
+  a.push(...relay, o.shell ?? "/bin/sh", "/work/" + script, ...args);
   return a;
 }
 
@@ -65,6 +93,30 @@ export function homeCopy(home: string, work: string): string {
     if (fs.existsSync(path.join(home, f))) fs.copyFileSync(path.join(home, f), path.join(dst, f));
   }
   return dst;
+}
+
+// the same, with the witnessed network: the proxy must keep serving while
+// the script runs, so this one does not block
+export async function runWitnessed(blob: Buffer, args: string[], o: SandboxOpts & { proxy: WitnessProxy }): Promise<number> {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "sigcurl-"));
+  const run = fs.mkdtempSync(path.join(os.tmpdir(), "witcurl-net-"));
+  try {
+    fs.writeFileSync(path.join(work, "script"), blob, { mode: 0o500 });
+    const caFile = path.join(run, "ca.pem");
+    fs.writeFileSync(caFile, o.proxy.ca.cert);
+    const sockDir = path.join(run, "sock");
+    fs.mkdirSync(sockDir, { mode: 0o700 });
+    await o.proxy.listen(path.join(sockDir, "proxy.sock"));
+    const p = spawn("bwrap", bwrapArgs(work, "script", args, { ...o, net: false, proxy: { sockDir, caFile } }), { stdio: "inherit" });
+    return await new Promise<number>((ok, fail) => {
+      p.on("error", (err) => fail(new Error(`bwrap: ${err.message} (install bubblewrap)`)));
+      p.on("close", (code) => ok(code ?? 1));
+    });
+  } finally {
+    await o.proxy.close();
+    fs.rmSync(work, { recursive: true, force: true });
+    fs.rmSync(run, { recursive: true, force: true });
+  }
 }
 
 export function runSandboxed(blob: Buffer, args: string[], o: SandboxOpts & { home?: string } = {}): number {

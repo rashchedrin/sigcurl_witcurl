@@ -19,12 +19,21 @@
 //  - Size and time are capped.
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as dns from "node:dns";
 import * as net from "node:net";
 
 import { Limiter } from "./limits.ts";
 
 export const MAX_SCRIPT = 5 * 1024 * 1024;
+// a download an installer makes (a release archive, a binary): what a node
+// witnesses at most, hashing as it reads and keeping none of it, and what
+// witcurl's proxy hands an installer at most
+export const MAX_DOWNLOAD = 512 * 1024 * 1024;
+// bytes a node fetches an hour: from one address, and in all; re-checks of
+// watched urls may use only half of the node's total
+export const BYTES_PER_ADDR_HOUR = 4 * 1024 ** 3;
+export const BYTES_PER_HOUR = 32 * 1024 ** 3;
 export const MAX_PAGE = 256 * 1024; // a page the client reads for its curl | sh lines
 export const WINDOW_MS = 60_000;
 export const HOST_PER_HOUR = 30;
@@ -51,7 +60,11 @@ export const CURL = process.env.SIGCURL_CURL || "curl";
 // onAddr: called with the address each request connects to, before it is
 // made (not through a proxy, which resolves the name itself)
 // truncate: past max, keep the first max bytes and stop reading, instead of failing
-export type FetchOpts = { allowPrivate?: boolean; max?: number; sameHost?: boolean; onHop?: (host: string) => void; onAddr?: (addr: string) => void; truncate?: boolean; iface?: string; proxy?: string; proxyEnv?: boolean };
+// digest: hash the whole body as it streams in and keep only its first
+// `digest` bytes, so a node can witness a large download without holding it
+export type FetchOpts = { allowPrivate?: boolean; max?: number; sameHost?: boolean; onHop?: (host: string) => void; onAddr?: (addr: string) => void; truncate?: boolean; iface?: string; proxy?: string; proxyEnv?: boolean; digest?: number };
+
+export type Fetched = { url: string; body: Buffer; sha256: string; size: number };
 
 // the registrable domain of a host, approximately: the last two labels, or
 // three under a few well-known multi-label suffixes. Without the full Public
@@ -93,8 +106,9 @@ async function pinAddress(host: string, allowPrivate: boolean): Promise<string |
   return list[0].family === 6 ? `[${list[0].address}]` : list[0].address;
 }
 
-// GET with the guard, up to 3 redirects, a size cap and a 15s timeout
-export async function guardedGet(url: string, o: FetchOpts = {}): Promise<{ url: string; body: Buffer }> {
+// GET with the guard, up to 3 redirects, a size cap and a timeout (15 s for
+// a script; a large download may take longer while it keeps moving)
+export async function guardedGet(url: string, o: FetchOpts = {}): Promise<Fetched> {
   let u = new URL(url);
   for (let hop = 0; hop < 4; hop++) {
     if (u.protocol !== "https:" && !(u.protocol === "http:" && o.allowPrivate)) throw new Error(`only https URLs: ${u.href}`);
@@ -107,16 +121,19 @@ export async function guardedGet(url: string, o: FetchOpts = {}): Promise<{ url:
       continue;
     }
     if (r.status !== 200) throw new Error(`${u.href}: HTTP ${r.status}`);
-    return { url: u.href, body: r.body };
+    return { url: u.href, body: r.body, sha256: r.sha256 ?? createHash("sha256").update(r.body).digest("hex"), size: r.size ?? r.body.length };
   }
   throw new Error("too many redirects");
 }
 
 const MARK = "@@sigcurl-status ";
 
-async function get1(u: URL, o: FetchOpts): Promise<{ status: number; location?: string; body: Buffer }> {
+async function get1(u: URL, o: FetchOpts): Promise<{ status: number; location?: string; body: Buffer; sha256?: string; size?: number }> {
   const max = o.max ?? MAX_SCRIPT;
-  const args = ["-q", "--silent", "--show-error", "--globoff", "--proto", o.allowPrivate ? "=http,https" : "=https", "--max-redirs", "0", "--max-time", "15", ...(o.truncate ? ["--include"] : ["--max-filesize", String(max)]), "--output", "-", "--write-out", `%{stderr}\n${MARK}%{http_code} %{redirect_url}\n`];
+  // a script must arrive within 15 s; a large download may take up to 10
+  // minutes, but is dropped once it moves slower than 64 KB/s for 20 s
+  const time = max > MAX_SCRIPT ? ["--max-time", "600", "--speed-limit", "65536", "--speed-time", "20"] : ["--max-time", "15"];
+  const args = ["-q", "--silent", "--show-error", "--globoff", "--proto", o.allowPrivate ? "=http,https" : "=https", "--max-redirs", "0", ...time, ...(o.truncate ? ["--include"] : ["--max-filesize", String(max)]), "--output", "-", "--write-out", `%{stderr}\n${MARK}%{http_code} %{redirect_url}\n`];
   // through a proxy (Tor) the proxy resolves the name; otherwise pin the checked address
   if (!o.proxy) {
     const ip = await pinAddress(u.hostname, o.allowPrivate ?? false);
@@ -137,8 +154,16 @@ async function get1(u: URL, o: FetchOpts): Promise<{ status: number; location?: 
     let err = "";
     let tooBig = false;
     let cut = false;
+    const hash = o.digest !== undefined && !o.truncate ? createHash("sha256") : null;
     p.stdout.on("data", (c: Buffer) => {
       if (tooBig || cut) return;
+      if (hash && n + c.length <= cap) {
+        // keep only the head; the hash sees every byte
+        hash.update(c);
+        if (n < o.digest!) parts.push(c.subarray(0, o.digest! - n));
+        n += c.length;
+        return;
+      }
       if (n + c.length > cap) {
         if (o.truncate) {
           parts.push(c.subarray(0, cap - n));
@@ -177,7 +202,8 @@ async function get1(u: URL, o: FetchOpts): Promise<{ status: number; location?: 
       if (code !== 0 || !line) return fail(new Error(msg || `curl exited with ${code}`));
       const [status, ...loc] = line.slice(MARK.length).split(" ");
       const location = loc.join(" ").trim();
-      ok({ status: Number(status), location: location || undefined, body: Buffer.concat(parts) });
+      const body = Buffer.concat(parts);
+      ok({ status: Number(status), location: location || undefined, body, ...(hash ? { sha256: hash.digest("hex"), size: n } : {}) });
     });
   });
 }
@@ -206,16 +232,24 @@ export function pipedUrls(page: string): string[] {
   return [...out];
 }
 
+export type Seen = { head: Buffer; content: string; size: number; at: number; ip?: string };
+
 export class WitnessDesk {
   allowPrivate: boolean;
   now: () => number = Date.now;
-  private recent = new Map<string, { at: number; p: Promise<{ body: Buffer; at: number; ip?: string }> }>();
+  private recent = new Map<string, { at: number; p: Promise<Seen> }>();
+  // bytes fetched this hour: by address, in all, and by re-checks
+  private bytes = new Map<string, { start: number; used: number }>();
   private limiter = new Limiter();
   private inflight = 0;
   fetches = 0; // how many times this node actually fetched a script
 
   fetchOpts: Pick<FetchOpts, "iface" | "proxy">;
   jitterMs: number;
+  maxFetch = MAX_DOWNLOAD; // the largest body this node witnesses
+  keepHead = 256 * 1024; // how much of the body is kept (for the operator's archive)
+  bytesPerAddrHour = BYTES_PER_ADDR_HOUR;
+  bytesPerHour = BYTES_PER_HOUR;
 
   constructor(allowPrivate = false, fetchOpts: Pick<FetchOpts, "iface" | "proxy"> = {}, jitterMs = JITTER_MS) {
     this.allowPrivate = allowPrivate;
@@ -239,19 +273,40 @@ export class WitnessDesk {
     if (!this.limiter.take(`ip:${addr}`, { budget: IP_PER_HOUR, windowMs: 3600_000 })) throw new Error(`rate limit for address ${addr}`);
   }
 
+  private used(key: string): number {
+    const w = this.bytes.get(key);
+    return w && this.now() - w.start < 3600_000 ? w.used : 0;
+  }
+
+  private spend(key: string, n: number): void {
+    const t = this.now();
+    let w = this.bytes.get(key);
+    if (!w || t - w.start >= 3600_000) this.bytes.set(key, (w = { start: t, used: 0 }));
+    w.used += n;
+  }
+
+  // a byte budget is checked before a fetch and charged after it, so one
+  // fetch can overshoot it by at most maxFetch
+  private checkBytes(key: string, budget: number, what: string): void {
+    if (this.used(key) >= budget) throw new Error(`rate limit: ${what} has used its download budget for this hour`);
+  }
+
   // fetched (or being fetched) within the window: asking again costs nothing
   isFresh(url: string): boolean {
     const r = this.recent.get(url);
     return !!r && this.now() - r.at < WINDOW_MS;
   }
 
-  // the bytes at url, fetched at most once per window by this node
+  // what url served, fetched at most once per window by this node: the
+  // hash and size of the whole body, and its first keepHead bytes
   // ip: the address the bytes came from (the last hop), unless fetched through a proxy
-  async fetch(url: string): Promise<{ body: Buffer; at: number; ip?: string }> {
+  // recheck: a re-check of a watched url, which may use only half the node's byte budget
+  async fetch(url: string, recheck = false): Promise<Seen> {
     const t = this.now();
     const r = this.recent.get(url);
     if (r && t - r.at < WINDOW_MS) return r.p;
     if (this.inflight >= MAX_INFLIGHT) throw new Error("this node is busy fetching; try again shortly");
+    this.checkBytes("global", recheck ? this.bytesPerHour / 2 : this.bytesPerHour, "this node");
     this.inflight++;
     const p = (async () => {
       try {
@@ -261,11 +316,17 @@ export class WitnessDesk {
         // installers often redirect to a release host (GitHub, a CDN): allowed,
         // but every host on the way pays from its own hourly budget
         let ip: string | undefined;
-        const { body } = await guardedGet(url, { ...this.fetchOpts, allowPrivate: this.allowPrivate, onHop: (h) => this.hit(h), onAddr: (a) => {
+        const addrs: string[] = [];
+        const got = await guardedGet(url, { ...this.fetchOpts, allowPrivate: this.allowPrivate, max: this.maxFetch, digest: this.keepHead, onHop: (h) => this.hit(h), onAddr: (a) => {
+          this.checkBytes(`ip:${a}`, this.bytesPerAddrHour, `address ${a}`);
           this.hitAddr(a);
+          addrs.push(a);
           ip = net.isIP(a) ? a : undefined;
         } });
-        return { body, at: this.now(), ip };
+        // charged to the address the body came from, and to the node
+        this.spend(`ip:${addrs.at(-1) ?? new URL(got.url).host}`, got.size);
+        this.spend("global", got.size);
+        return { head: got.body, content: got.sha256, size: got.size, at: this.now(), ip };
       } finally {
         this.inflight--;
       }

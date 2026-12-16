@@ -122,6 +122,39 @@ a CA instead of the node's key; replies are still signed by the node.
    node on port 443. At the end it prints the node's **public key**.
    Without Docker: install the `.deb` and use `deploy/sigcurl-node.service`.
 
+## The browser port, for the website
+
+The website (`site/`, published by `.github/workflows/pages.yml`) checks
+URLs from the visitor's browser. A browser cannot pin a node's key, so each
+node also serves the few paths a page needs (`/v1/sth`, `/v1/info`,
+`/v1/info/url|alarms|urls`, `/v1/witness`) on **port 8443**, with a
+**Let's Encrypt certificate for its bare IP address** (six-day certificates,
+renewed by certbot's timer). The CLI keeps using port 443 and the pinned key.
+
+The CA cannot fool the page: the page checks every tree head, answer and
+witness against the node keys in `site/nodes.json`, as the CLI does. A CA
+that misissued could see which URL hashes a visitor asks about, or block
+the page. Every path on every port also sends `Access-Control-Allow-Origin: *`
+for those same paths only; nodes have no cookies, so a page learns nothing
+curl could not.
+
+`deploy/remote.sh` sets this up unless `--no-web`. Before running it, open
+**TCP 80** (Let's Encrypt's check) and **TCP 8443** to the VM:
+
+- **Google Cloud:** `deploy/gcp.sh` adds the rule. For a node made before:
+  ```bash
+  gcloud compute firewall-rules create sigcurl-node-browser --allow tcp:80,tcp:8443 --target-tags sigcurl-node
+  ```
+- **Oracle:** Networking > Virtual cloud networks > your VCN > Security
+  Lists > Default > Add ingress rules: source `0.0.0.0/0`, TCP, destination
+  ports `80` and `8443`. The script opens them in Ubuntu's iptables.
+
+Check from your machine: `curl -s https://<ip>:8443/v1/info` should answer
+without `-k`. Until the certificate is there the node runs without the
+port; the website then shows the observatory from its snapshot and sends
+visitors to the CLI. (Browsers do not accept the Ed25519 certificate on
+port 443, even after a warning.)
+
 ## Connect them, then use them
 
 1. **Make them peers, so they gossip.** Each node needs the other's URL and

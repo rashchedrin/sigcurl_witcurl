@@ -12,7 +12,11 @@ services:
       NODE_PEERS: ${NODE_PEERS:-}
     ports:
       - "443:8443"
+      # web pages (CORS, a CA certificate for the IP), when /etc/sigcurl-web
+      # has one: deploy/install-vm.sh
+      - "8443:9443"
     volumes:
       - data:/data
+      - /etc/sigcurl-web:/web:ro
 volumes:
   data:

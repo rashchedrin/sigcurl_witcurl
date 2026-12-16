@@ -1,0 +1,26 @@
+{
+  "note": "The nodes this page trusts. key: the node's Ed25519 key, the same one witcurl pins. url: the CLI's address (TLS pinned to the key). web: the browser port (CA certificate); answers are checked against key either way. lat/lon: where the VM is, for the map.",
+  "repo": "https://github.com/rashchedrin/sigcurl_witcurl",
+  "nodes": [
+    {
+      "name": "Oracle Cloud, Stockholm",
+      "provider": "Oracle Cloud Always Free (Ampere A1)",
+      "place": "Stockholm, Sweden",
+      "lat": 59.33,
+      "lon": 18.07,
+      "url": "https://79.76.42.26",
+      "web": "https://79.76.42.26:8443",
+      "key": "bee50b118a993fc8df86d43a9b27198e0fb5bda479906732996015a3d9c921fa"
+    },
+    {
+      "name": "Google Cloud, Iowa",
+      "provider": "Google Cloud Always Free (e2-micro, us-central1)",
+      "place": "Council Bluffs, Iowa, USA",
+      "lat": 41.26,
+      "lon": -95.86,
+      "url": "https://136.113.196.79",
+      "web": "https://136.113.196.79:8443",
+      "key": "73458e5448958792d49b310bc56e788882bffd7b0556ebc2ea5c8feb35e4e5e0"
+    }
+  ]
+}

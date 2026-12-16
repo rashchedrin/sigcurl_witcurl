@@ -1,0 +1,19 @@
+{
+  "note": "Well-known curl | sh installers. The public log holds only each URL's SHA-256, so the page hashes these to put names on what the nodes report. Add any public installer URL.",
+  "urls": [
+    "https://sh.rustup.rs",
+    "https://tailscale.com/install.sh",
+    "https://get.docker.com",
+    "https://bun.sh/install",
+    "https://deno.land/install.sh",
+    "https://ollama.com/install.sh",
+    "https://astral.sh/uv/install.sh",
+    "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh",
+    "https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh",
+    "https://get.pnpm.io/install.sh",
+    "https://fly.io/install.sh",
+    "https://starship.rs/install.sh",
+    "https://get.k3s.io",
+    "https://bend-lang.com/install.sh"
+  ]
+}

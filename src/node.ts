@@ -583,8 +583,11 @@ export class LogNode {
   // HTTP
   // ----
 
-  handler(): http.RequestListener {
+  // web: only what a web page needs (the browser port, see listenWeb)
+  handler(web = false): http.RequestListener {
     return (req, res) => {
+      if (cors(req, res)) return;
+      if (web && !browserPath(req)) return send(res, 404, { error: "not served on this port: use the node's main port" });
       this.route(req, res).catch((err) => send(res, (err as { status?: number }).status ?? 400, { error: (err as Error).message }));
     };
   }
@@ -754,6 +757,53 @@ export class LogNode {
     });
     return new Promise((ok) => srv.listen(port, host, () => ok(srv)));
   }
+
+  // A second https port, for web browsers. A browser cannot pin a key, so
+  // this port shows a certificate from a CA for the node's IP address (Let's
+  // Encrypt, see deploy/install-vm.sh). That gives the CA no say over what
+  // a page believes: the page checks every tree head, answer and witness
+  // against the node keys it ships with, as the CLI does. A CA that misissued
+  // could read which URL hashes a visitor asks about, or block the page;
+  // it could not make the page accept a forged answer. Only what a page
+  // needs is served here (browserPath). The certificate files are read
+  // again every hour: Let's Encrypt's IP certificates live six days.
+  async listenWeb(port: number, host: string, certFile: string, keyFile: string): Promise<https.Server> {
+    const read = () => ({ cert: fs.readFileSync(certFile), key: fs.readFileSync(keyFile) });
+    const so = { requestTimeout: 30_000, headersTimeout: 10_000, keepAliveTimeout: 5_000, maxHeaderSize: 16 * 1024 };
+    const srv = https.createServer({ ...so, ...read(), minVersion: "TLSv1.2" }, this.handler(true));
+    srv.maxConnections = 1024;
+    srv.maxHeadersCount = 50;
+    const reload = setInterval(() => {
+      try {
+        srv.setSecureContext({ ...read(), minVersion: "TLSv1.2" });
+      } catch {
+        // keep the certificate we have until the files are back
+      }
+    }, 3600_000);
+    srv.on("close", () => clearInterval(reload));
+    await new Promise<void>((ok) => srv.listen(port, host, () => ok()));
+    return srv;
+  }
+}
+
+// What a web page may ask from any origin (CORS): the tree head, the node's
+// info and its free signed answers, and witness requests. Nodes keep no
+// cookies or sessions, so "*" shows a page nothing that curl could not get.
+const BROWSER_PATH = /^\/v1\/(sth|info|info\/(url|alarms|urls)|witness)$/;
+
+export function browserPath(req: http.IncomingMessage): boolean {
+  return BROWSER_PATH.test(new URL(req.url ?? "/", "http://x").pathname);
+}
+
+// sets the CORS headers on browser paths; answers a preflight (true)
+export function cors(req: http.IncomingMessage, res: http.ServerResponse): boolean {
+  if (!browserPath(req)) return false;
+  res.setHeader("access-control-allow-origin", "*");
+  res.setHeader("access-control-expose-headers", "etag");
+  if (req.method !== "OPTIONS") return false;
+  res.writeHead(204, { "access-control-allow-methods": "GET, POST", "access-control-allow-headers": "content-type, if-none-match", "access-control-max-age": "86400" });
+  res.end();
+  return true;
 }
 
 // small, valid UTF-8 text with no NUL that reads as a shell script: the

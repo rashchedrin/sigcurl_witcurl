@@ -103,6 +103,12 @@ one machine. Nothing has been deployed for real users.
 
 Put `bin/` on your `PATH` to get the `sigcurl` and `witcurl` commands.
 
+**On the web:** `site/` is the landing page and the observatory (check
+any URL, the nodes on a map, alarms), published on GitHub Pages by
+`.github/workflows/pages.yml`. Your browser checks every signature and log
+proof itself; witcurl is still the real check, since only it compares the
+bytes *you* got.
+
 **More:** [design, guarantees and threat model](docs/DESIGN.md) · [packaging and distribution](docs/PACKAGING.md) · [deploying nodes](docs/DEPLOY.md) · [how Bend2 was installed without `curl | sh`](INSTALL.md)
 
 ## License

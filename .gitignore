@@ -9,3 +9,4 @@ dist/
 sigcurl-*.tar.gz
 *.deb
 .rel/
+site/data/snapshot.json

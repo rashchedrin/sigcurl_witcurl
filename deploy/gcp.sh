@@ -34,6 +34,9 @@ if ! gcloud compute instances describe "$name" --zone "$zone" >/dev/null 2>&1; t
 fi
 gcloud compute firewall-rules describe sigcurl-node-web >/dev/null 2>&1 ||
   gcloud compute firewall-rules create sigcurl-node-web --allow tcp:443 --target-tags sigcurl-node
+# web pages: 8443, and 80 for Let's Encrypt's checks of the IP certificate
+gcloud compute firewall-rules describe sigcurl-node-browser >/dev/null 2>&1 ||
+  gcloud compute firewall-rules create sigcurl-node-browser --allow tcp:80,tcp:8443 --target-tags sigcurl-node
 ip="$(gcloud compute instances describe "$name" --zone "$zone" --format='get(networkInterfaces[0].accessConfigs[0].natIP)')"
 # a fresh VM takes a moment before SSH answers
 for _ in $(seq 1 30); do ssh -i "$key" -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 "ubuntu@$ip" true 2>/dev/null && break; sleep 5; done

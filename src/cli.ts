@@ -61,6 +61,8 @@ Log node:
              [--allow-private-targets 1]   (witcurl may witness private addresses: tests only)
              [--pow-bits 20] [--refresh-pow-bits 16] [--watch-pow-bits 20] [--max-watched 2000] [--max-blob-mb 16] [--disk-quota-gb 10] [--publisher-quota-mb 512]
              [--tls 0]   (plain http; by default https on the node's own key, which clients pin: no CA)
+             [--web-port 9443 --web-cert <fullchain.pem> --web-key <privkey.pem>]   (a second https
+             port for web pages, with a CA certificate; pages check every answer's signature)
              [--denylist <file of sha256>] [--trust-proxy loopback|fly]   (behind a TLS proxy on this machine, or Fly.io)
              [--fetch-proxy socks5h://127.0.0.1:9050] [--fetch-interface <addr>]   (how witnesses
              fetch, with curl: through Tor, or from another local address)
@@ -327,6 +329,21 @@ export async function main(argv: string[]): Promise<number> {
       const useTls = flag(a, "tls") !== "0";
       await n.listen(port, flag(a, "host") ?? "127.0.0.1", Number(flag(a, "gossip-ms") ?? 10_000), useTls);
       console.log(`sigcurl log ${n.id}\n  key ${n.key.pub}\n  at  ${useTls ? "https" : "http"}://${flag(a, "host") ?? "127.0.0.1"}:${port}`);
+      // the browser port: started once its CA certificate is there (the
+      // certificate may arrive after the node, from certbot)
+      const webPort = flag(a, "web-port");
+      if (webPort !== undefined) {
+        const cert = need(a, "web-cert");
+        const key = need(a, "web-key");
+        const start = () => {
+          if (!fs.existsSync(cert) || !fs.existsSync(key)) return void setTimeout(start, 5 * 60_000);
+          n.listenWeb(Number(webPort), flag(a, "host") ?? "127.0.0.1", cert, key).then(
+            () => console.log(`  web https://${flag(a, "host") ?? "127.0.0.1"}:${webPort} (CA certificate, for browsers)`),
+            (err) => console.error(`web port: ${(err as Error).message}`),
+          );
+        };
+        start();
+      }
       return new Promise(() => {});
     }
     default:

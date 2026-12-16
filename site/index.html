@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>witcurl: curl | sh, witnessed</title>
+<meta name="description" content="Check that nobody swapped an install script before you pipe it into sh. Independent witness servers download the same URL, sign what they got and keep a public, append-only log.">
+<!-- no third-party anything: no fonts, analytics, map tiles or CDNs. The page talks to GitHub Pages and to the witness nodes, nothing else. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https:; img-src 'self' data:; style-src 'self'; script-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='none' stroke='%2334d399' stroke-width='2'/%3E%3Ccircle cx='8' cy='8' r='2' fill='%2334d399'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<nav>
+  <a href="#top" class="brand"><span class="eye"></span>witcurl</a>
+  <span class="grow"></span>
+  <a href="#check">Check a URL</a>
+  <a href="#observatory">Observatory</a>
+  <a href="#how">How it works</a>
+  <a href="#install">Install</a>
+  <a href="https://github.com/rashchedrin/sigcurl_witcurl">GitHub</a>
+</nav>
+
+<header id="top" class="hero">
+  <p class="kicker">curl | sh, witnessed</p>
+  <h1>Know nobody swapped the script<br>before you pipe it into <code>sh</code>.</h1>
+  <p class="lede"><code>curl … | sh</code> runs whatever one server hands you: maybe a backdoor made for you alone, or a swap that lasts five minutes and leaves no trace. <strong>witcurl</strong> has independent witness servers download the same URL, sign what they got and keep it in a public, append-only log. It runs the script only if everyone got the same bytes, and those bytes have stayed put.</p>
+  <pre class="term"><span class="c"># instead of curl -fsSL https://tailscale.com/install.sh | sh</span>
+witcurl run https://tailscale.com/install.sh   <span class="c"># sandboxed; runs only if every witness got your exact bytes</span>
+witcurl https://sh.rustup.rs | sh              <span class="c"># drop-in for curl | sh</span>
+witcurl alarms --domain tailscale.com          <span class="c"># has anything been swapped here?</span></pre>
+  <p class="cta"><a class="button primary" href="#install">Install witcurl</a> <a class="button" href="#check">Check a URL in the browser</a></p>
+</header>
+
+<main>
+<section id="check" class="band">
+  <h2>Check any install URL</h2>
+  <p class="muted">The page asks every witness node what it downloaded from this URL, and checks their signatures and log proofs in your browser. It cannot see the bytes <em>your</em> curl will get: compare your own hash below, or let witcurl do it all.</p>
+  <form id="check-form" class="check">
+    <input id="url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://example.com/install.sh" aria-label="URL to check" required>
+    <button class="primary" type="submit">Check</button>
+  </form>
+  <div id="chips" class="chips"></div>
+  <div id="result"></div>
+</section>
+
+<section class="band why">
+  <h2>Checking here is good. witcurl on your machine is the real check.</h2>
+  <div class="grid3">
+    <div><h3>It compares <em>your</em> bytes</h3><p>A web page can't download another site's script, and a server can tell your terminal from a browser. witcurl fetches the script itself, the way <code>curl</code> does, and runs it only if every node got exactly those bytes.</p></div>
+    <div><h3>It never trusts one party</h3><p>Node keys are pinned on your machine. witcurl needs no website, CA or GitHub: it asks all nodes, checks every proof, and refuses if they disagree.</p></div>
+    <div><h3>It waits out quick swaps and sandboxes</h3><p>A new version must stay unchanged for an hour before it runs. <code>witcurl run</code> runs the script with no network, no home directory and a read-only system, and rewrites nested <code>curl | sh</code> to witcurl too.</p></div>
+  </div>
+</section>
+
+<section id="observatory" class="band">
+  <div class="obs-head">
+    <h2>Observatory</h2>
+    <span id="node-count" class="pill"></span>
+    <span class="grow"></span>
+    <span id="source" class="muted small"></span>
+    <button id="live" type="button">Ask the nodes live</button>
+  </div>
+  <div class="obs-grid">
+    <div class="map-wrap" id="map"></div>
+    <div id="nodes" class="nodes"></div>
+  </div>
+  <h3>Alarms</h3>
+  <label class="small muted"><input type="checkbox" id="all-alarms"> also show ordinary updates and CDN rollouts</label>
+  <div id="alarms"></div>
+  <h3>Recently witnessed</h3>
+  <p class="muted small">The log keeps each URL's SHA-256, not the URL. Names appear for well-known installers and for URLs you checked in this browser.</p>
+  <div id="recent"></div>
+</section>
+
+<section id="how" class="band">
+  <h2>How it works</h2>
+  <ol class="steps">
+    <li><strong>You ask for a URL.</strong> witcurl downloads it and asks every witness node to fetch it too, at random moments, with the system <code>curl</code>: to the site, the nodes look like you.</li>
+    <li><strong>Each node signs what it got</strong> and appends it to its public log, a Merkle tree like Certificate Transparency's. Nodes gossip their tree heads, so a log that shows two histories is caught.</li>
+    <li><strong>witcurl compares.</strong> It runs nothing unless a quorum of nodes got exactly your bytes, their testimony is provably in the logs, the bytes have stayed for an hour, and no moderator you trust flagged them.</li>
+    <li><strong>Anyone can audit.</strong> Alarms flag swaps that came and went (FLASH), different bytes for different people (SPLIT), bytes marked malicious, takedowns and lying logs. This page shows them; <code>witcurl alarms</code> checks them from your terminal.</li>
+  </ol>
+  <p class="muted">What it can't do: it proves everybody got the same script, not that the script is safe. A malicious author still gets through, and so do colluding nodes. The full threat model is in <a href="https://github.com/rashchedrin/sigcurl_witcurl/blob/master/docs/DESIGN.md#threat-model">DESIGN.md</a>. For publishers who sign their releases, <strong>sigcurl</strong> goes further: it checks the author's signature against the same public logs.</p>
+</section>
+
+<section id="install" class="band">
+  <h2>Install</h2>
+  <p>A working prototype: Linux, Node.js 22.6+, <code>bubblewrap</code> for the sandbox, ShellCheck optional. Read the code first; there is not much of it.</p>
+  <pre>git clone https://github.com/rashchedrin/sigcurl_witcurl
+cd sigcurl_witcurl
+./run.sh doctor                  # checks Node, bubblewrap, ShellCheck
+export PATH="$PWD/bin:$PATH"     # gives you sigcurl and witcurl</pre>
+  <p>Then trust the witness nodes. Each key is the node's Ed25519 key; witcurl pins it, so no CA is involved:</p>
+  <pre data-node-keys></pre>
+  <p class="muted small">Run a node yourself: one free VM is enough (Google Cloud e2-micro, Oracle Always Free). See <a href="https://github.com/rashchedrin/sigcurl_witcurl/blob/master/docs/DEPLOY.md">DEPLOY.md</a>. More independent operators make the network stronger.</p>
+</section>
+</main>
+
+<footer>
+  <p>sigcurl &amp; witcurl · Apache License 2.0 · <a href="https://github.com/rashchedrin/sigcurl_witcurl">source</a> · this page loads nothing from third parties and keeps the URLs you check in your browser only. The nodes see your IP address and the SHA-256 of the URL you check.</p>
+</footer>
+</body>
+</html>

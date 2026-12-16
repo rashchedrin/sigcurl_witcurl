@@ -639,7 +639,10 @@ async function main() {
   });
   $("#live").addEventListener("click", live);
   $("#all-alarms").addEventListener("change", renderAlarms);
-  for (const el of document.querySelectorAll("[data-node-keys]")) el.textContent = state.nodes.map((n) => `sigcurl log add ${n.url} ${n.key}`).join("\n");
+  // the keys are 3.6 KB each: saved to a file first, then added from it
+  for (const el of document.querySelectorAll("[data-node-keys]")) {
+    el.textContent = state.nodes.map((n, i) => `echo '${n.key}' > node${i + 1}.pub\nsigcurl log add ${n.url} node${i + 1}.pub${n.old ? ` --old ${n.old.join(" --old ")} --since ${n.since}` : ""}`).join("\n");
+  }
 
   const snap = await loadSnapshot();
   if (snap) await fromSnapshot(snap);

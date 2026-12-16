@@ -60,6 +60,6 @@ fi
 
 docker compose --env-file /etc/sigcurl-node.env -f compose.yaml up -d --build --remove-orphans
 sleep 5
-docker compose --env-file /etc/sigcurl-node.env -f compose.yaml logs node | grep -E "log|key" | head -3
+docker compose --env-file /etc/sigcurl-node.env -f compose.yaml logs node | grep -E "log|key" | head -3 || true
 echo "install-vm: give the key above to the other nodes' operators and to users:"
 echo "  sigcurl log add https://<this VM's public IP> <key>"

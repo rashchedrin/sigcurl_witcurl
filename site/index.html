@@ -102,7 +102,7 @@ export PATH="$PWD/bin:$PATH"     # gives you sigcurl and witcurl</pre>
 </main>
 
 <footer>
-  <p>sigcurl &amp; witcurl · Apache License 2.0 · <a href="https://github.com/rashchedrin/sigcurl_witcurl">source</a> · this page loads nothing from third parties and keeps the URLs you check in your browser only. The nodes see your IP address and the SHA-256 of the URL you check.</p>
+  <p>sigcurl &amp; witcurl · Apache License 2.0 · <a href="https://github.com/rashchedrin/sigcurl_witcurl">source</a> · this page loads nothing from third parties and keeps the URLs you check in your browser only. To check a URL, the page sends the nodes its SHA-256, not the URL itself, and they see your IP address. But once a URL has been witnessed, a node's log holds its site (<code>https://host</code>) next to that hash, so for a known URL the node can tell which site you asked about. When you press Fetch now, the node gets the full URL, since it has to download it. A node asked through another node sees that node's address, not yours.</p>
 </footer>
 </body>
 </html>

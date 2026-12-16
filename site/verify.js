@@ -1,10 +1,14 @@
 // What the page checks, as witcurl checks it (src/crypto.ts, src/events.ts,
-// src/merkle.ts, src/info.ts): canonical JSON, Ed25519 signatures on tree
-// heads, answers and entries, and Merkle inclusion proofs. Nothing a node or
-// the snapshot says is shown as checked unless it passes here.
+// src/merkle.ts, src/info.ts): canonical JSON, signatures on tree heads,
+// answers and entries, and Merkle inclusion proofs. Nothing a node or the
+// snapshot says is shown as checked unless it passes here.
 //
-// Ed25519 comes from the browser (WebCrypto): Chrome 137+, Firefox 129+,
-// Safari 17+. The page implements no signature scheme itself.
+// Signatures are hybrid (ML-DSA and ECDSA P-384, both must hold; see
+// src/crypto.ts), or Ed25519 on entries from before the switch. ECDSA and
+// Ed25519 come from the browser (WebCrypto; Ed25519 needs Chrome 137+,
+// Firefox 129+, Safari 17+). ML-DSA is in no browser yet: it comes from
+// vendor/noble (audited, MIT, pinned: vendor/noble/VENDORED.md), loaded only
+// when a hybrid signature is checked.
 
 export const EVENT_DOMAIN = "sigcurl-event-v1";
 export const STH_DOMAIN = "sigcurl-sth-v1";
@@ -48,16 +52,51 @@ export async function ed25519Supported() {
   }
 }
 
+// the hybrid parameter sets, as in src/crypto.ts
+const PARAMS = {
+  pq1: { mldsa: "ml_dsa87", mldsaPub: 2592, mldsaSig: 4627, ecPub: 97, ecSig: 96 },
+  pq2: { mldsa: "ml_dsa65", mldsaPub: 1952, mldsaSig: 3309, ecPub: 97, ecSig: 96 },
+};
+const EC_SPKI = unhex("3076301006072a8648ce3d020106052b81040022036200"); // P-384
+const unb64 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+function split(s) {
+  const m = typeof s === "string" && s.length < 16384 ? s.match(/^(pq\d+):([A-Za-z0-9_-]+)$/) : null;
+  return m && PARAMS[m[1]] ? { tag: m[1], p: PARAMS[m[1]], bytes: unb64(m[2]) } : null;
+}
+export function isPub(s) {
+  if (isHex(s, 32)) return true;
+  const x = split(s);
+  return !!x && x.bytes.length === x.p.mldsaPub + x.p.ecPub && x.bytes[x.p.mldsaPub] === 4;
+}
+let mldsa = null; // the vendored ML-DSA, once a hybrid signature is checked
+const ecKeys = new Map();
+
 export async function verify(domain, body, sig, pub) {
-  if (!isHex(sig, 64) || !isHex(pub, 32)) return false;
   try {
-    return await crypto.subtle.verify({ name: "Ed25519" }, await edKey(pub), unhex(sig), enc.encode(domain + "\n" + canonical(body)));
+    const msg = enc.encode(domain + "\n" + canonical(body));
+    if (isHex(pub, 32)) return isHex(sig, 64) && (await crypto.subtle.verify({ name: "Ed25519" }, await edKey(pub), unhex(sig), msg));
+    const k = split(pub);
+    const x = split(sig);
+    if (!k || !isPub(pub) || !x || x.p !== k.p || x.bytes.length !== k.p.mldsaSig + k.p.ecSig) return false;
+    // both halves, always both
+    if (!ecKeys.has(pub)) ecKeys.set(pub, crypto.subtle.importKey("spki", cat(EC_SPKI, k.bytes.subarray(k.p.mldsaPub)), { name: "ECDSA", namedCurve: "P-384" }, false, ["verify"]));
+    const e = await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-384" }, await ecKeys.get(pub), x.bytes.subarray(k.p.mldsaSig), msg);
+    if (!e) return false;
+    mldsa ??= import("./vendor/noble/post-quantum/ml-dsa.js");
+    const m = (await mldsa)[k.p.mldsa];
+    return m.verify(x.bytes.subarray(0, k.p.mldsaSig), msg, k.bytes.subarray(0, k.p.mldsaPub), { context: enc.encode(domain) });
   } catch {
     return false;
   }
 }
 
-export const keyId = (pub) => sha256hex(unhex(pub));
+// as src/crypto.ts keyId: an Ed25519 key's raw bytes, or "<prefix>\n" and a hybrid key's
+export async function keyId(pub) {
+  if (isHex(pub, 32)) return sha256hex(unhex(pub));
+  const x = split(pub);
+  if (!x) throw new Error("bad public key");
+  return sha256hex(cat(enc.encode(x.tag + "\n"), x.bytes));
+}
 
 export async function sthOk(s, pub) {
   if (!s || typeof s !== "object" || (await keyId(pub)) !== s.log || !Number.isSafeInteger(s.size) || s.size < 0 || !isHex(s.root, 32)) return false;
@@ -66,7 +105,7 @@ export async function sthOk(s, pub) {
 }
 
 export function sigOk(e) {
-  return !!e && typeof e === "object" && !!e.body && isHex(e.body.signer, 32) && verify(EVENT_DOMAIN, e.body, e.sig, e.body.signer);
+  return !!e && typeof e === "object" && !!e.body && isPub(e.body.signer) && verify(EVENT_DOMAIN, e.body, e.sig, e.body.signer);
 }
 
 // Merkle trees, RFC 9162

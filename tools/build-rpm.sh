@@ -19,7 +19,7 @@ Summary: verified and witnessed replacements for curl | sh
 License: Apache-2.0
 URL: https://github.com/rashchedrin/sigcurl_witcurl
 BuildArch: noarch
-Requires: nodejs >= 20, bubblewrap, curl
+Requires: nodejs >= 24.7, bubblewrap, curl
 Recommends: ShellCheck
 
 %description

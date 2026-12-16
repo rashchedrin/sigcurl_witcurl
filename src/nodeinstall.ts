@@ -12,6 +12,7 @@ import * as https from "node:https";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { isPub } from "./crypto.ts";
 import type { Peer } from "./node.ts";
 import { isPrivate } from "./witness.ts";
 
@@ -32,7 +33,7 @@ export function parsePeers(list: string[] = []): Peer[] {
     const i = p.lastIndexOf("=");
     const url = p.slice(0, i).replace(/\/$/, "");
     const key = p.slice(i + 1);
-    if (i < 1 || !/^https?:\/\//.test(url) || !/^[0-9a-f]{64}$/.test(key)) throw new Error(`--peer ${p}: give https://<address>=<64-hex key>`);
+    if (i < 1 || !/^https?:\/\//.test(url) || !isPub(key)) throw new Error(`--peer ${p}: give https://<address>=<its key>`);
     return { url, key };
   });
 }

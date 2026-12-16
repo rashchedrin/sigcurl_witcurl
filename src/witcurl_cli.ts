@@ -8,7 +8,7 @@ import { atTty, isMain, ttyAsk } from "./main.ts";
 import { NODE_HELP, nodeCli } from "./nodeinstall.ts";
 import { parseCommand, runArgs, shellQuote, type Parsed } from "./parse.ts";
 
-import { isHex, keyId, type KeyPair } from "./crypto.ts";
+import { isHex, isPriv, isPub, keyId, pubArg, type KeyPair } from "./crypto.ts";
 import { Home, syncLog } from "./client.ts";
 import { alarms, deepAlarms, deepHistory, HIGH, urlHistory } from "./alarms.ts";
 import { witcurl, mark, moderators, prove, rate, reputation, scriptsOnPage, setModerators, type WitcurlResult } from "./witcurl.ts";
@@ -144,7 +144,7 @@ const flag = (a: Args, k: string) => a.flags.get(k)?.at(-1);
 function loadKey(f: string | undefined): KeyPair {
   if (!f) throw new Error("--key <file.json> is required (sigcurl keygen makes one)");
   const k = JSON.parse(fs.readFileSync(f, "utf8")) as KeyPair;
-  if (!isHex(k.pub, 32) || !isHex(k.priv, 32)) throw new Error(`${f} is not a sigcurl key`);
+  if (!isPub(k.pub) || !isPriv(k.priv)) throw new Error(`${f} is not a sigcurl key`);
   return k;
 }
 
@@ -353,8 +353,9 @@ export async function main(argv: string[]): Promise<number> {
     case "mod": {
       const m = moderators(home);
       if (a.pos[1] === "trust") {
-        if (!isHex(a.pos[2], 32)) throw new Error("witcurl mod trust <64-hex pubkey>");
-        setModerators(home, { ...m, [a.pos[2]]: a.pos[3] ?? "" });
+        const mod = pubArg(a.pos[2]);
+        if (!mod) throw new Error("witcurl mod trust <pubkey, or a file holding it>");
+        setModerators(home, { ...m, [mod]: a.pos[3] ?? "" });
       } else if (a.pos[1] === "untrust") {
         delete m[a.pos[2]];
         setModerators(home, m);
@@ -376,8 +377,9 @@ export async function main(argv: string[]): Promise<number> {
     }
     case "rate": {
       const score = Number(a.pos[2]);
-      if (!isHex(a.pos[1], 32) || ![-1, 0, 1].includes(score)) throw new Error("witcurl rate <pubkey> <-1|0|1> --key <you.json>");
-      const n = await rate(home, loadKey(flag(a, "key")), a.pos[1], score);
+      const who = pubArg(a.pos[1]);
+      if (!who || ![-1, 0, 1].includes(score)) throw new Error("witcurl rate <pubkey or file> <-1|0|1> --key <you.json>");
+      const n = await rate(home, loadKey(flag(a, "key")), who, score);
       console.error(`witcurl: logged by ${n} node(s)`);
       return n > 0 ? 0 : 1;
     }

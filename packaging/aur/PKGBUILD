@@ -6,7 +6,7 @@ pkgdesc="Verified and witnessed replacements for curl | sh"
 arch=('any')
 url="https://github.com/rashchedrin/sigcurl_witcurl"
 license=('Apache-2.0')
-depends=('nodejs>=20' 'bubblewrap' 'curl')
+depends=('nodejs>=24.7' 'bubblewrap' 'curl')
 optdepends=('shellcheck: lint scripts before they run')
 # makepkg checks the .asc against the release key below before it builds
 source=("$url/releases/download/v$pkgver/sigcurl-$pkgver.tar.gz"{,.asc})

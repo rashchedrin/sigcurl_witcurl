@@ -361,7 +361,7 @@ test("witness requests cost proof of work by tier, bound to the node, the tier, 
   // the node says what each tier costs
   const info = await (await fetch(`${nodeUrl}/v1/info`)).json() as { witnessProtocol: number; witnessPow: { info: number; refresh: number; watch: number } };
   assert.deepEqual(info.witnessPow, { info: 0, refresh: 4, watch: 6 });
-  assert.equal(info.witnessProtocol, 3);
+  assert.equal(info.witnessProtocol, 4);
   // a url the node does not watch cannot be refreshed, only asked to be watched
   assert.equal((await ask("refresh", solveWitness(n.key.pub, "refresh", key, 4, Date.now()))).status, 409);
   const none = await ask("watch", undefined);
@@ -549,11 +549,11 @@ test("client and node versions: a mismatch is found before any work, and said pl
   const oldUrl = `http://127.0.0.1:${(old.address() as AddressInfo).port}`;
   const h = home({ logs: [{ url: oldUrl, key: "a".repeat(64) }, ...cfg.logs.slice(0, 1)], quorum: 2 });
   const r = await witcurl(h, `${site}/s/plain.sh`);
-  assert.match(r.notes.join("\n"), /version mismatch: this node speaks witness protocol 1, this client 3/);
+  assert.match(r.notes.join("\n"), /version mismatch: this node speaks witness protocol 1, this client 4/);
   assert.match(r.why.join("\n"), /1 of 2 log nodes run a different version of the witness protocol/);
   // the nodes here say which protocol they speak
   const info = await (await fetch(`${cfg.logs[0].url}/v1/info`)).json() as { witnessProtocol: number };
-  assert.equal(info.witnessProtocol, 3);
+  assert.equal(info.witnessProtocol, 4);
 });
 
 test("URL forms: a bare host and the same with a slash are one URL to client, node and proof of work", async () => {

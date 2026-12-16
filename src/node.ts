@@ -29,10 +29,10 @@ import * as http from "node:http";
 import * as https from "node:https";
 import * as path from "node:path";
 
-import { generateKey, isHex, keyId, sha256hex, type KeyPair } from "./crypto.ts";
+import { generateKey, isHex, isHybrid, keyId, sha256hex, sign, type KeyPair } from "./crypto.ts";
 import { nodeFetch, registerPins, selfSignedCert } from "./tls.ts";
 import * as Core from "./core.ts";
-import { entryBytes, entryHash, normUrl, replayKeys, seal, shapeError, signSTH, sigOk, sthOk, unwitnessable, urlHash, witnessKey, type Envelope, type PublishBody, type STH, type TakedownBody, type WitnessBody } from "./events.ts";
+import { entryBytes, entryHash, legacyAllowed, normUrl, replayKeys, seal, shapeError, signSTH, sigOk, sthOk, TRANSITION_DOMAIN, unwitnessable, urlHash, witnessKey, type Envelope, type PublishBody, type STH, type TakedownBody, type TransitionBody, type WitnessBody } from "./events.ts";
 import { readCapped } from "./client.ts";
 import { Limiter, type Limit } from "./limits.ts";
 import { DEFAULT_POW_BITS, DEFAULT_REFRESH_POW_BITS, DEFAULT_WATCH_POW_BITS, needsPow, powOk, WITNESS_PROTOCOL, witnessPowOk } from "./pow.ts";
@@ -40,7 +40,9 @@ import { InfoIndex, SINCE_STEP_MS, signAnswer, type AlarmsAnswer, type UrlAnswer
 import { BYTES_PER_HOUR, JITTER_MS, MAX_DOWNLOAD, registrable, WitnessDesk } from "./witness.ts";
 import * as M from "./merkle.ts";
 
-export const MAX_ENTRY = 8 * 1024;
+// an entry: a hybrid signature is 6.3 KB and a hybrid key 3.6 KB as text,
+// and a key event carries two keys
+export const MAX_ENTRY = 32 * 1024;
 // The watch list: the urls this node re-checks on its own. Places on it are
 // limited, so adding one costs the most work (pow.ts), and:
 export const WATCH_TTL_MS = 30 * 24 * 3600_000; // dropped unless a refresh or a watch request renews it
@@ -178,12 +180,27 @@ export class LogNode {
     const kf = path.join(dir, "log-key.json");
     if (!fs.existsSync(kf)) fs.writeFileSync(kf, JSON.stringify(generateKey()), { mode: 0o600 });
     this.key = JSON.parse(fs.readFileSync(kf, "utf8"));
+    // an Ed25519 log key gives way to a hybrid one: the old one is kept
+    // aside, and signs the transition entry below (once the log is loaded)
+    let old: KeyPair | null = null;
+    if (!isHybrid(this.key.pub)) {
+      old = this.key;
+      fs.writeFileSync(path.join(dir, "log-key.ed25519.json"), JSON.stringify(old), { mode: 0o600 });
+      this.key = generateKey();
+      fs.writeFileSync(kf + ".tmp", JSON.stringify(this.key), { mode: 0o600 });
+      fs.renameSync(kf + ".tmp", kf);
+    }
     this.id = keyId(this.key.pub);
     const blobs = path.join(dir, "blobs");
     for (const f of fs.readdirSync(blobs)) this.bytes += fs.statSync(path.join(blobs, f)).size;
     const ef = path.join(dir, "entries.jsonl");
     if (fs.existsSync(ef)) {
       for (const line of fs.readFileSync(ef, "utf8").split("\n")) if (line) this.index(JSON.parse(line));
+    }
+    if (old) {
+      const time = this.now();
+      const body: TransitionBody = { kind: "transition", old: old.pub, old_sig: sign(TRANSITION_DOMAIN, { new: this.key.pub, time }, old.priv), signer: this.key.pub, time };
+      this.submit(seal(body, this.key.priv));
     }
     const wf = path.join(dir, "watch.json");
     if (fs.existsSync(wf)) for (const w of JSON.parse(fs.readFileSync(wf, "utf8")) as Watch[]) this.watched.set(urlHash(w.url), w);
@@ -242,6 +259,9 @@ export class LogNode {
     if (entryBytes(e).length > MAX_ENTRY) return "entry too large";
     if (!sigOk(e)) return "bad signature";
     if (this.sigs.has(e.sig)) return "already logged";
+    // a hybrid log takes hybrid signatures only (one Ed25519 root rotation
+    // aside, until the cutoff: see legacyAllowed)
+    if (isHybrid(this.key.pub) && !isHybrid(e.sig) && !legacyAllowed(e)) return "Ed25519 signatures are no longer taken: sign with a hybrid post-quantum key (sigcurl keygen; a publisher rotates its root: sigcurl key rotate)";
     if (needsPow(e) && !powOk(e, this.opts.powBits)) return `needs proof of work (${this.opts.powBits} bits)`;
     const b = e.body;
     if (b.kind === "witness") {
@@ -251,6 +271,11 @@ export class LogNode {
       // the url stays out of the public log from now on (older entries keep theirs)
       if (b.url !== undefined) return "a witness must carry the url's origin and hash, not the url";
       if (Math.abs(this.now() - b.time) > MAX_WITNESS_SKEW_MS) return "witness time is too far from this node's clock";
+      return null;
+    }
+    if (b.kind === "transition") {
+      // this node's own key change, once
+      if (b.signer !== this.key.pub) return "a transition is the node's own";
       return null;
     }
     if (b.kind === "takedown") {
@@ -426,7 +451,7 @@ export class LogNode {
       }
       const ask = async (path: string): Promise<unknown> => {
         const r = await nodeFetch(`${p.url}${path}`, { signal: AbortSignal.timeout(10_000) });
-        const j = JSON.parse((await readCapped(r, 4 << 20)).toString()) as { error?: string };
+        const j = JSON.parse((await readCapped(r, 32 << 20)).toString()) as { error?: string };
         if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`);
         return j;
       };

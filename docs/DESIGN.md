@@ -517,6 +517,62 @@ witnesses then disagree and the download is refused.
 and counts against each node's limits on new URLs: 20 a day per client
 address, 50 per site. An installer with many downloads can hit them.
 
+## Post-quantum: hybrid signatures
+
+**What.** Everything sigcurl and witcurl sign (log entries, tree heads,
+witnesses, releases, key events, moderators' marks, the nodes' answers)
+carries a hybrid signature: ML-DSA-87 (FIPS 204) **and** ECDSA P-384 with
+SHA-384, over the same `<domain>\n<canonical JSON>`, with the domain also
+as ML-DSA's context string. It verifies only when both halves do. Keys and
+signatures name their parameter set (`pq1:` + base64url); the set lives in
+one table in `src/crypto.ts` (`pq2` is ML-DSA-65 + P-384). A key's id is
+the SHA-256 of `"pq1\n"` and its bytes.
+
+**Why both.** ML-DSA is what holds against a large quantum computer; ECDSA
+is what holds if a flaw turns up in the young ML-DSA or in an
+implementation of it. Breaking a signature means breaking both. Ed25519
+alone falls to a quantum computer, and a forged signature on a log entry or
+a release is exactly what this tool exists to stop.
+
+**Sizes** (ML-DSA-87): public key 2,592 + 97 bytes (3.6 KB as text),
+signature 4,627 + 96 bytes (6.3 KB as text). A witness entry is 10.2 KB
+(480 bytes with Ed25519), a tree head 6.5 KB. With ML-DSA-65 they are 7.6
+and 4.7 KB. Entries may be up to 32 KB.
+
+**Where it runs.** Node 24.7+ (OpenSSL 3.5) signs and verifies ML-DSA
+natively; sigcurl adds no dependency. Browsers have no ML-DSA yet: the
+website verifies it with a vendored, pinned copy of the audited
+noble-post-quantum (`site/vendor/noble/VENDORED.md`), and ECDSA with
+WebCrypto.
+
+**TLS.** A node's certificate carries the ECDSA P-384 half of its key, so
+pinning still checks the key from your config. The key exchange is
+X25519MLKEM768, post-quantum, wherever both ends have OpenSSL 3.5. TLS only
+keeps traffic private: everything that matters is signed as above.
+
+**The switch.** Logs are append-only, so the Ed25519 past stays:
+- A node whose key is Ed25519 makes a hybrid one when it starts, keeps the
+  old one aside (`log-key.ed25519.json`) and logs one `transition` entry:
+  the new key, signed by it and by the old key. That is for the record:
+  clients take the new key from their config (`sigcurl log add`, the
+  website's `nodes.json`), never from an Ed25519 signature.
+- From then on the node takes hybrid signatures only. Entries before the
+  log's first hybrid entry keep counting: they were under the log's signed
+  heads before anyone could forge one. An Ed25519 signature after it counts
+  for nothing, in every client.
+- One exception, until 1 July 2027 (`LEGACY_ROTATE_UNTIL`): a publisher
+  whose root key is Ed25519 may hand the root to a hybrid key with one
+  Ed25519-signed `rotate` (`sigcurl key rotate <new root> --root old.json`),
+  then add a hybrid signing key and publish on. Until the cutoff a quantum
+  attacker could forge such a rotate, so publishers should rotate early.
+- The witness protocol is 4 (the work in proof of work is bound to the
+  node's key id): clients and nodes must be updated together.
+
+**What is left.** Releases signed before the switch rest on Ed25519 and on
+the logs' history; a publisher who cares re-publishes them with a hybrid
+key. The OpenPGP key that signs the packages (docs/PACKAGING.md) is a
+separate matter.
+
 ## Hermetic: `sigcurl run --net-signed`
 
 **The guarantee.** Every byte the script can read from outside was signed by

@@ -173,6 +173,25 @@ port; the website then shows the observatory from its snapshot and sends
 visitors to the CLI. (Browsers do not accept the Ed25519 certificate on
 port 443, even after a warning.)
 
+## Moving the nodes to post-quantum keys
+
+Since the switch to hybrid signatures (see DESIGN.md, "Post-quantum"), a
+node started with an Ed25519 key makes a hybrid one, keeps the old one aside
+and logs a `transition` entry. Its key, so its log id, changes, and the
+witness protocol goes from 3 to 4, so nodes and users move together:
+
+1. Deploy the new code to every node with **no peers** (`deploy/remote.sh
+   user@ip --peers ""`): each one switches its key and prints it
+   (`witcurl node status`, or `/v1/info`). The log and its history stay.
+2. Deploy again with the new keys as peers (`--peers "https://<other>=<new key>"`).
+   The keys are 3.6 KB of text each; `--peer` takes them as they are.
+3. Put the new keys in `site/nodes.json` and in the default config, release,
+   and tell users: `sigcurl log add https://<ip> <new key>` (or a file
+   holding it) for each node, after updating sigcurl itself.
+
+Between steps 1 and 3 old clients refuse the nodes (unknown key, protocol
+3), and gossip waits for step 2: minutes, if done in one go.
+
 ## Connect them, then use them
 
 1. **Make them peers, so they gossip.** Each node needs the other's URL and

@@ -5,7 +5,7 @@
 
 import * as net from "node:net";
 
-import { canonical, isHex, keyId, sha256hex, sign, verify, type Json } from "./crypto.ts";
+import { canonical, isHex, isHybrid, isPub, isSig, keyId, sha256hex, sign, verify, type Json } from "./crypto.ts";
 
 export const EVENT_DOMAIN = "sigcurl-event-v1";
 export const STH_DOMAIN = "sigcurl-sth-v1";
@@ -92,7 +92,33 @@ export type TakedownBody = {
   time: number;
 };
 
-export type Body = PublishBody | KeyBody | WitnessBody | VerdictBody | RatingBody | WithdrawBody | TakedownBody;
+// A log node moving from an Ed25519 key to a hybrid one says so once, in its
+// own log: signed by the new key (signer), with the old key's signature on
+// the new key (old_sig) for the record. Clients learn the new key from their
+// config, never from this entry.
+export type TransitionBody = {
+  kind: "transition";
+  old: string; // the Ed25519 key
+  old_sig: string; // the old key's signature on { new, time } (TRANSITION_DOMAIN)
+  signer: string; // the new, hybrid key
+  time: number;
+};
+export const TRANSITION_DOMAIN = "sigcurl-transition-v1";
+
+// Until then, a publisher whose root key is Ed25519 may hand its root to a
+// hybrid key with an Ed25519-signed rotate; after it, Ed25519 signs nothing
+// new. Before the cutoff a quantum attacker could forge such a rotate, so
+// publishers should rotate early.
+export const LEGACY_ROTATE_UNTIL = Date.UTC(2027, 6, 1);
+
+// whether an entry may carry an Ed25519 signature in a log that has gone
+// hybrid: only a publisher's root rotating to a hybrid key, before the cutoff
+export function legacyAllowed(e: Envelope): boolean {
+  const b = e.body;
+  return b.kind === "key" && b.op === "rotate" && isHybrid(b.key) && b.time < LEGACY_ROTATE_UNTIL;
+}
+
+export type Body = PublishBody | KeyBody | WitnessBody | VerdictBody | RatingBody | WithdrawBody | TakedownBody | TransitionBody;
 // pow: a proof-of-work nonce, required by nodes for the entries anyone can
 // make for free (a new publisher, a moderator's verdict, a rating)
 export type Envelope = { body: Body; sig: string; pow?: string };
@@ -120,7 +146,7 @@ export function sigOk(e: Envelope): boolean {
 export function shapeError(e: unknown): string | null {
   const x = e as Envelope;
   if (!x || typeof x !== "object" || !x.body || typeof x.body !== "object") return "not an envelope";
-  if (!isHex(x.sig, 64)) return "bad sig";
+  if (!isSig(x.sig)) return "bad sig";
   if (Object.keys(x).some((k) => k !== "body" && k !== "sig" && k !== "pow")) return "unknown envelope field";
   if (x.pow !== undefined && (typeof x.pow !== "string" || !/^[0-9a-f]{1,32}$/.test(x.pow))) return "bad pow";
   const b = x.body as Body;
@@ -132,25 +158,25 @@ export function shapeError(e: unknown): string | null {
     if (typeof b.name !== "string" || !NAME_RE.test(b.name)) return "bad name";
     if (!nat(b.version) || b.version < 1) return "bad version";
     if (!isHex(b.content, 32) || !nat(b.size)) return "bad content";
-    if (!isHex(b.publisher, 32) || !isHex(b.signer, 32) || !hashOrNull(b.prev) || !nat(b.time)) return "bad publish";
+    if (!isHex(b.publisher, 32) || !isPub(b.signer) || !hashOrNull(b.prev) || !nat(b.time)) return "bad publish";
     return null;
   }
   if (b.kind === "key") {
     if (keys !== "key,kind,op,prev,publisher,seq,signer,time") return "bad key fields";
     if (!["genesis", "add", "revoke", "rotate"].includes(b.op)) return "bad op";
-    if (!nat(b.seq) || !isHex(b.key, 32) || !isHex(b.signer, 32) || !isHex(b.publisher, 32)) return "bad key event";
+    if (!nat(b.seq) || !isPub(b.key) || !isPub(b.signer) || !isHex(b.publisher, 32)) return "bad key event";
     if (!hashOrNull(b.prev) || !nat(b.time)) return "bad key event";
     return null;
   }
   if (b.kind === "takedown") {
     if (keys !== "content,kind,reason,signer,time") return "bad takedown fields";
-    if (!isHex(b.content, 32) || typeof b.reason !== "string" || b.reason.length > 500 || !isHex(b.signer, 32) || !nat(b.time)) return "bad takedown";
+    if (!isHex(b.content, 32) || typeof b.reason !== "string" || b.reason.length > 500 || !isPub(b.signer) || !nat(b.time)) return "bad takedown";
     return null;
   }
   if (b.kind === "withdraw") {
     if (keys !== "event,kind,name,publisher,reason,signer,time") return "bad withdraw fields";
     if (typeof b.name !== "string" || !NAME_RE.test(b.name) || !isHex(b.event, 32) || !isHex(b.publisher, 32)) return "bad withdraw";
-    if (typeof b.reason !== "string" || b.reason.length > 500 || !isHex(b.signer, 32) || !nat(b.time)) return "bad withdraw";
+    if (typeof b.reason !== "string" || b.reason.length > 500 || !isPub(b.signer) || !nat(b.time)) return "bad withdraw";
     return null;
   }
   if (b.kind === "witness") {
@@ -160,18 +186,24 @@ export function shapeError(e: unknown): string | null {
     if (b.url !== undefined && (typeof b.url !== "string" || b.url.length > 2048 || !/^https?:\/\//.test(b.url))) return "bad url";
     if (b.url_hash !== undefined && !isHex(b.url_hash, 32)) return "bad url hash";
     if (b.origin !== undefined && (typeof b.origin !== "string" || b.origin.length > 300 || !/^https?:\/\//.test(b.origin) || originOf(b.origin) !== b.origin)) return "bad origin";
-    if (!isHex(b.content, 32) || !nat(b.size) || !isHex(b.signer, 32) || !nat(b.time)) return "bad witness";
+    if (!isHex(b.content, 32) || !nat(b.size) || !isPub(b.signer) || !nat(b.time)) return "bad witness";
     return null;
   }
   if (b.kind === "verdict") {
     if (keys !== "content,kind,malicious,note,signer,time") return "bad verdict fields";
     if (!isHex(b.content, 32) || typeof b.malicious !== "boolean" || typeof b.note !== "string" || b.note.length > 1000) return "bad verdict";
-    if (!isHex(b.signer, 32) || !nat(b.time)) return "bad verdict";
+    if (!isPub(b.signer) || !nat(b.time)) return "bad verdict";
+    return null;
+  }
+  if (b.kind === "transition") {
+    if (keys !== "kind,old,old_sig,signer,time") return "bad transition fields";
+    if (!isHex(b.old, 32) || !isHex(b.old_sig, 64) || !isHybrid(b.signer) || !isPub(b.signer) || !nat(b.time)) return "bad transition";
+    if (!verify(TRANSITION_DOMAIN, { new: b.signer, time: b.time }, b.old_sig, b.old)) return "the old key did not sign this transition";
     return null;
   }
   if (b.kind === "rating") {
     if (keys !== "kind,moderator,score,signer,time") return "bad rating fields";
-    if (!isHex(b.moderator, 32) || ![-1, 0, 1].includes(b.score) || !isHex(b.signer, 32) || !nat(b.time)) return "bad rating";
+    if (!isPub(b.moderator) || ![-1, 0, 1].includes(b.score) || !isPub(b.signer) || !nat(b.time)) return "bad rating";
     return null;
   }
   return "unknown kind";

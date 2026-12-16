@@ -96,6 +96,7 @@ the same time. Each one signs what it got and adds it to a public record.
 - **Sandboxed with `run`**: no network of its own, no home directory, read-only system. Piping into `sh` skips the sandbox, and both tools warn when you do.
 - **Everything an installer downloads is witnessed too.** `witcurl run URL` gives the script no network of its own, only a proxy (`--net-witnessed`, the default; `--net-none` for no network at all, `--net-raw` for the host's network unwitnessed): every download it makes, at any depth and by any program (the archive, the binary, the next script), is handed over only once the witnesses got the same bytes, by the same rules as the script itself. HTTPS is opened with a certificate authority made for this run, trusted only inside the sandbox; its key never touches the disk. Whatever nobody can witness (a POST, a `?query`, a token, a pinned certificate) is refused unless you say `--unwitnessed allow`. At the end you get the list of every connection, also saved in `~/.sigcurl/runs/`.
 - **Nested `curl | sh` is rewritten** to witcurl at every level (with `--net-none` or `--net-raw`; with the witnessed network each download is checked where it happens). `witcurl rewrite ./ --write` fixes your own scripts and Dockerfiles.
+- **Post-quantum signatures.** Every log entry, witness, release and answer is signed twice, with ML-DSA-87 and ECDSA P-384, and counts only if both hold; TLS to the nodes uses the post-quantum X25519MLKEM768 key exchange. Entries signed with Ed25519 before the switch still count, and no new ones are taken ([how](docs/DESIGN.md#post-quantum-hybrid-signatures)).
 - **The decision to run is machine-checked.** It is made by a small core written in [Bend2](https://github.com/bendlang/bend). Fifteen laws are proven about it, such as "nothing runs unless every check passed", "a revoked key never comes back" and "a short-lived swap never runs". The proofs are then rechecked by a kernel proven correct in Lean.
 
 ## What it can't do
@@ -121,14 +122,14 @@ one machine. Nothing has been deployed for real users.
 **Still to do**
 - **Run real record and witness servers**, at least two, at different providers. The deployment is ready, on Google Cloud's and Oracle's Always Free tiers for $0 a month, with Fly.io as a paid fallback ([docs/DEPLOY.md](docs/DEPLOY.md)). Then ship them as the default list.
 - **First release** (`v0.1.0` tag), then publish to the package managers. Those steps need accounts: Launchpad, Snap Store, a Homebrew tap, AUR, nixpkgs.
-- **Test the packages on Node 20 and 22.** CI uses Node 24; development uses Node 26.
+- **Node.js 24.7+ only**, for ML-DSA: most distributions still ship older Node, so the packages need NodeSource or nodejs.org's Node until they catch up. CI uses Node 24; development uses Node 26.
 - **An outside security review** of the TypeScript shell. The laws cover the decision core, not the code that feeds it.
 - **Small gaps:** with `--net-none` or `--net-raw`, a download saved to a file and run later (`curl -o x && sh x`) is not rewritten (with the witnessed network, the default, it is witnessed like any download); a Windows or macOS sandbox. With the witnessed network, an installer that asks an API whose answer changes on every request (a time, a download counter) is refused, since nobody can tell that from a targeted answer.
 
 ## Try it
 
 ```bash
-./run.sh doctor          # checks Node 22.6+, bubblewrap, ShellCheck
+./run.sh doctor          # checks Node 24.7+, bubblewrap, ShellCheck
 ./run.sh test            # 64 tests
 ./run.sh laws            # the 15 proofs, rechecked by the Lean-proven kernel
 ./run.sh help            # sigcurl

@@ -1,5 +1,4 @@
-// TLS without certificate authorities. A log node's identity is its Ed25519
-// key, which every client and peer already holds from `sigcurl log add` or
+// TLS without certificate authorities. A log node's identity is its key, which every client and peer already holds from `sigcurl log add` or
 // `--peer url=key`. So a node serves TLS itself, with a self-signed
 // certificate on that same key, and a client accepts the connection only if
 // the certificate carries the key it expects: pinning, as SSH does. No CA,
@@ -10,11 +9,16 @@
 // by the client. Reusing that key for TLS is safe because the two kinds of
 // signature never share a message format: TLS 1.3 signs 64 spaces, a
 // context string and a transcript hash; sigcurl signs "<domain>\n<json>".
+// A hybrid key's certificate carries its ECDSA P-384 half (the ML-DSA half
+// is in no browser or TLS stack yet); the key exchange is X25519MLKEM768,
+// post-quantum, wherever both ends have OpenSSL 3.5 (Node 24+).
 
 import * as crypto from "node:crypto";
 import * as http from "node:http";
 import * as tls from "node:tls";
 import { Readable } from "node:stream";
+
+import { ecPrivateKey, ecPublicKey, isHybrid } from "./crypto.ts";
 
 const SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 
@@ -27,26 +31,35 @@ function der(tag: number, ...parts: Buffer[]): Buffer {
 }
 const seq = (...p: Buffer[]) => der(0x30, ...p);
 const ED25519 = seq(der(0x06, Buffer.from([0x2b, 0x65, 0x70]))); // 1.3.101.112
+const ECDSA_SHA384 = seq(der(0x06, Buffer.from("2a8648ce3d040303", "hex"))); // 1.2.840.10045.4.3.3
 const name = (cn: string) => seq(der(0x31, seq(der(0x06, Buffer.from([0x55, 0x04, 0x03])), der(0x0c, Buffer.from(cn, "utf8")))));
 const time = (s: string) => der(0x18, Buffer.from(s, "ascii")); // GeneralizedTime
 
-// a self-signed X.509 v3 certificate for an Ed25519 key pair (raw hex keys)
+// the certificate key a node with this key presents, as DER SPKI
+export function tlsSpki(pub: string): Buffer {
+  return isHybrid(pub) ? (ecPublicKey(pub).export({ format: "der", type: "spki" }) as Buffer) : Buffer.concat([SPKI_PREFIX, Buffer.from(pub, "hex")]);
+}
+
+// a self-signed X.509 v3 certificate for a node's key pair: on the ECDSA
+// half of a hybrid key, or on an Ed25519 key
 export function selfSignedCert(pub: string, priv: string): { cert: string; key: string } {
-  const privKey = crypto.createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.from(priv, "hex")]), format: "der", type: "pkcs8" });
-  const spki = Buffer.concat([SPKI_PREFIX, Buffer.from(pub, "hex")]);
+  const hybrid = isHybrid(pub);
+  const privKey = hybrid ? ecPrivateKey(priv) : crypto.createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.from(priv, "hex")]), format: "der", type: "pkcs8" });
+  const alg = hybrid ? ECDSA_SHA384 : ED25519;
+  const spki = tlsSpki(pub);
   const serial = Buffer.from(crypto.createHash("sha256").update(spki).digest().subarray(0, 16));
   serial[0] &= 0x7f; // a positive INTEGER
   const tbs = seq(
     der(0xa0, der(0x02, Buffer.from([2]))), // v3
     der(0x02, serial),
-    ED25519,
+    alg,
     name("sigcurl log node"),
     seq(time("20260101000000Z"), time("99991231235959Z")),
     name("sigcurl log node"),
     spki,
   );
-  const sig = crypto.sign(null, tbs, privKey);
-  const certDer = seq(tbs, ED25519, der(0x03, Buffer.from([0]), sig));
+  const sig = crypto.sign(hybrid ? "sha384" : null, tbs, privKey);
+  const certDer = seq(tbs, alg, der(0x03, Buffer.from([0]), sig));
   const pem = (label: string, b: Buffer) => `-----BEGIN ${label}-----\n${b.toString("base64").match(/.{1,64}/g)!.join("\n")}\n-----END ${label}-----\n`;
   return { cert: pem("CERTIFICATE", certDer), key: privKey.export({ format: "pem", type: "pkcs8" }) as string };
 }
@@ -86,7 +99,7 @@ function connectPinned(u: URL, key: string, signal?: AbortSignal): Promise<tls.T
     s.once("secureConnect", () => {
       signal?.removeEventListener("abort", abort);
       const got = s.getPeerX509Certificate()?.publicKey.export({ format: "der", type: "spki" }) as Buffer | undefined;
-      const want = Buffer.concat([SPKI_PREFIX, Buffer.from(key, "hex")]);
+      const want = tlsSpki(key);
       if (got && got.equals(want)) return ok(s);
       if (s.authorized) return ok(s);
       s.destroy();

@@ -4,7 +4,7 @@
 
 import { createHash } from "node:crypto";
 
-import { canonical, sha256, type Json } from "./crypto.ts";
+import { canonical, keyId, sha256, type Json } from "./crypto.ts";
 import type { Envelope } from "./events.ts";
 
 export const DEFAULT_POW_BITS = 20;
@@ -52,7 +52,7 @@ export function needsPow(e: Envelope): boolean {
 //            for free
 //   watch    a URL the node does not watch yet: more work, since it takes
 //            one of a limited number of places on the node's watch list
-// The work is bound to the node's key, the tier, the url's hash and the
+// The work is bound to the node's key (by its id), the tier, the url's hash and the
 // minute: work done for one node is no use on another, so asking N nodes
 // costs N times the work, and it cannot be saved up or reused.
 export type Tier = "refresh" | "watch";
@@ -62,11 +62,12 @@ export type WitnessPow = { minute: number; nonce: string };
 // the witness protocol: nodes say it in /v1/info, so a client and a node
 // that differ find out before any work is wasted (1: the work also bound an
 // endorsement page; 2: one tier, the url in clear; 3: three tiers, the url's
-// hash, info answers)
-export const WITNESS_PROTOCOL = 3;
+// hash, info answers; 4: hybrid post-quantum signatures, the work bound to
+// the node's key id)
+export const WITNESS_PROTOCOL = 4;
 
 export function witnessPrefix(node: string, tier: Tier, urlHash: string, minute: number): string {
-  return `sigcurl-witness-pow-v3\n${node}\n${tier}\n${urlHash}\n${minute}\n`;
+  return `sigcurl-witness-pow-v4\n${keyId(node)}\n${tier}\n${urlHash}\n${minute}\n`;
 }
 
 // the current minute or the one before, so a request made at :59 still counts

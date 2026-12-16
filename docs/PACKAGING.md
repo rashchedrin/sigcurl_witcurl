@@ -103,7 +103,7 @@ the website's install section and in `packaging/aur/PKGBUILD`
 
 ## Not tested yet
 
-- The `dist/` build on Node 20 or 22: it was tested on Node 26 only.
+- The `dist/` build on Node 24: it was tested on Node 26 only. Older Node cannot run it (no ML-DSA).
 - Building in a Launchpad chroot, the snap, the Homebrew formula, the AUR
   package and the Nix derivation. They are written to the standard recipes
   but have not run.

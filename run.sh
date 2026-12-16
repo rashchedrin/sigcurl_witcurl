@@ -22,20 +22,20 @@ bend() {
   BEND_NO_TELEMETRY=1 "$BUN" --no-env-file "$BEND_SRC" "$@"
 }
 
-need node "Node.js 22.6+ runs sigcurl (24+ recommended)"
-# Node 22.18+ and 23.6+ strip TypeScript types by default; 22.6-22.17 only with a flag
+need node "Node.js 24.7+ runs sigcurl"
+# signatures are post-quantum hybrids (ML-DSA): Node 24.7+ with OpenSSL 3.5,
+# which also strips TypeScript types by itself
 TS=()
-case "$(node -p 'process.features.typescript ? "on" : process.versions.node')" in
-  on) ;;
-  22.[6-9].*|22.1[0-7].*|23.[0-5].*) TS=(--experimental-strip-types --disable-warning=ExperimentalWarning) ;;
-  *) echo "run.sh: Node.js $(node --version) at $(command -v node) is too old; sigcurl needs 22.6+ (24+ recommended)" >&2; exit 1 ;;
-esac
+if ! node -e 'require("node:crypto").generateKeyPairSync("ml-dsa-87")' 2>/dev/null || [ "$(node -p 'Boolean(process.features.typescript)')" != true ]; then
+  echo "run.sh: Node.js $(node --version) at $(command -v node) is too old; sigcurl needs 24.7+ (ML-DSA signatures, OpenSSL 3.5)" >&2
+  exit 1
+fi
 case "${1:-}" in
   doctor)
     # name, needed for, install hint
     ok=0
     check() { if command -v "$1" >/dev/null 2>&1; then printf '  ok       %-11s %s\n' "$1" "$2"; else printf '  MISSING  %-11s %s  (%s)\n' "$1" "$2" "$3"; [ "$4" = required ] && ok=1; fi; return 0; }
-    check node       "runs sigcurl and witcurl"          "sudo apt install nodejs (22.6+, 24+ recommended)" required
+    check node       "runs sigcurl and witcurl"          "Node.js 24.7+: https://nodejs.org (distributions ship older ones)" required
     check bwrap      "the sandbox"                     "sudo apt install bubblewrap" required
     check curl       "fetching scripts (witcurl)"      "sudo apt install curl" required
     check shellcheck "--lint (warn by default)"        "sudo apt install shellcheck" optional

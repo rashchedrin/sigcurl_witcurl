@@ -554,14 +554,14 @@ async function fetchNow(href, hash, results, button) {
     const n = r.node;
     try {
       const info = await call(n, "/v1/info");
-      if (info.witnessProtocol !== 3) throw new Error(`speaks witness protocol ${info.witnessProtocol ?? 1}, this page 3`);
+      if (info.witnessProtocol !== 4) throw new Error(`speaks witness protocol ${info.witnessProtocol ?? 1}, this page 4`);
       const tier = r.watched ? "refresh" : "watch";
       const bits = Math.min(info.witnessPow?.[tier] ?? (tier === "watch" ? 20 : 16), 26);
       // the node's clock decides the minute; its signed head is at most ~30 s old
       const skew = r.sth && Math.abs(r.sth.time - Date.now()) > 45_000 ? r.sth.time - Date.now() : 0;
       const minute = Math.floor((Date.now() + skew) / 60_000);
       status.textContent = `proof of work for ${n.name} (${bits} bits)…`;
-      const nonce = bits > 0 ? await solve(`sigcurl-witness-pow-v3\n${n.key}\n${tier}\n${hash}\n${minute}\n`, bits) : undefined;
+      const nonce = bits > 0 ? await solve(`sigcurl-witness-pow-v4\n${await V.keyId(n.key)}\n${tier}\n${hash}\n${minute}\n`, bits) : undefined;
       status.textContent = `${n.name} is fetching the URL…`;
       const j = await call(n, "/v1/witness", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url: href, tier, pow: nonce === undefined ? undefined : { minute, nonce } }), timeout: 90_000 });
       await V.checkWitness(j.witness, n.key, hash);

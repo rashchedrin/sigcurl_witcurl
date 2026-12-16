@@ -91,7 +91,7 @@ witcurl alarms --domain sh.rustup.rs         <span class="c"># has anything been
 <section id="install" class="band">
   <h2>Install</h2>
   <p class="warn-note"><strong>Not released yet.</strong> The first signed release (v0.1.0) is still to come, and so is its signing key: the fingerprint below reads <code>FINGERPRINT-PENDING</code> until then. Until it is out, build from source (the last tab).</p>
-  <p>A tool against <code>curl | sh</code> should not be installed by <code>curl | sh</code>. Download a package, check its OpenPGP signature against the release key, then install it. Linux, Node.js 22.6+, <code>bubblewrap</code> for the sandbox; ShellCheck optional.</p>
+  <p>A tool against <code>curl | sh</code> should not be installed by <code>curl | sh</code>. Download a package, check its OpenPGP signature against the release key, then install it. Linux, Node.js 24.7+ (for its post-quantum signatures), <code>bubblewrap</code> for the sandbox; ShellCheck optional.</p>
   <p><strong>1. The release key</strong>, once. Its fingerprint must read exactly:</p>
   <pre class="fingerprint">FINGERPRINT-PENDING</pre>
   <pre>curl -fsSLO https://rashchedrin.github.io/sigcurl_witcurl/sigcurl-release-key.asc

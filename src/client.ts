@@ -9,10 +9,10 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { keyId, sha256hex } from "./crypto.ts";
+import { isHybrid, keyId, sha256hex } from "./crypto.ts";
 import { nodeFetch, registerPins } from "./tls.ts";
 import * as Core from "./core.ts";
-import { entryBytes, entryHash, replayKeys, shapeError, sigOk, sthOk, type Envelope, type PublishBody, type STH, type WithdrawBody } from "./events.ts";
+import { entryBytes, entryHash, legacyAllowed, replayKeys, shapeError, sigOk, sthOk, type Envelope, type PublishBody, type STH, type WithdrawBody } from "./events.ts";
 import * as M from "./merkle.ts";
 import { moderation, type Mark } from "./moderation.ts";
 
@@ -186,10 +186,22 @@ export async function syncLog(home: Home, conf: LogConf, maxAgeS: number, now = 
       home.cache(id, entries);
     }
     home.setSTH(s);
-    return { ...v, ok: true, sth: s, entries, leaves };
+    return { ...v, ok: true, sth: s, entries: afterTransition(entries), leaves };
   } catch (err) {
     return { ...v, why: (err as Error).message };
   }
+}
+
+// Once a log holds its first hybrid-signed entry, an Ed25519 signature
+// after it proves nothing: a quantum attacker could have made it, and an
+// honest node no longer takes them (node.ts check). Such entries stay in the
+// tree (leaves, proofs) but count for nothing, one root rotation aside
+// (legacyAllowed). Entries before it keep their Ed25519 signatures: they
+// were in the log, under its signed heads, before anyone could forge one.
+export function afterTransition(entries: Envelope[]): Envelope[] {
+  const first = entries.findIndex((e) => isHybrid(e.sig));
+  if (first < 0) return entries;
+  return entries.map((e, i) => (i > first && !isHybrid(e.sig) && !legacyAllowed(e) ? ({ body: { kind: "ignored" }, sig: e.sig } as unknown as Envelope) : e));
 }
 
 // Gossip

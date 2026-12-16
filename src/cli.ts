@@ -8,7 +8,7 @@ import { NODE_HELP, nodeCli } from "./nodeinstall.ts";
 import { nodeFetch, registerPin } from "./tls.ts";
 import * as path from "node:path";
 
-import { generateKey, isHex, keyId, type KeyPair } from "./crypto.ts";
+import { generateKey, isHex, isPriv, isPub, keyId, pubArg, type KeyPair } from "./crypto.ts";
 import { Home, quorumOf, readLock, resolve, writeLock, type Resolution } from "./client.ts";
 import { LogNode, type Peer } from "./node.ts";
 import * as Pub from "./publisher.ts";
@@ -72,7 +72,8 @@ Moderators (shared with witcurl):
   sigcurl rate <moderator-pubkey> <-1|0|1> --key <you.json>
 
 Publisher:
-  sigcurl keygen <out.json>                a new Ed25519 key pair
+  sigcurl keygen <out.json>                a new key pair (ML-DSA-87 + ECDSA P-384);
+                                           the public key also goes to <out>.pub
   sigcurl genesis --root <root.json>       create the publisher identity
   sigcurl key add|revoke|rotate <pubkey> --root <root.json>
   sigcurl publish <file> --name <n> --version <v> --key <signer.json> --publisher <id>
@@ -146,7 +147,7 @@ const need = (a: Args, k: string) => {
 
 function loadKey(f: string): KeyPair {
   const k = JSON.parse(fs.readFileSync(f, "utf8")) as KeyPair;
-  if (!isHex(k.pub, 32) || !isHex(k.priv, 32)) throw new Error(`${f} is not a sigcurl key`);
+  if (!isPub(k.pub) || !isPriv(k.priv)) throw new Error(`${f} is not a sigcurl key`);
   return k;
 }
 
@@ -205,8 +206,9 @@ export async function main(argv: string[]): Promise<number> {
     case "log": {
       const cfg = home.config();
       if (a.pos[1] === "add") {
-        const [url, key] = [a.pos[2], a.pos[3]];
-        if (!url || !isHex(key, 32)) throw new Error("sigcurl log add <url> <64-hex log key>");
+        const url = a.pos[2];
+        const key = pubArg(a.pos[3]);
+        if (!url || !key) throw new Error("sigcurl log add <url> <log key, or a file holding it>");
         cfg.logs = [...cfg.logs.filter((l) => l.url !== url), { url: url.replace(/\/$/, ""), key }];
         home.setConfig(cfg);
       }
@@ -301,7 +303,10 @@ export async function main(argv: string[]): Promise<number> {
       if (fs.existsSync(out)) throw new Error(`${out} exists`);
       const k = generateKey();
       fs.writeFileSync(out, JSON.stringify(k) + "\n", { mode: 0o600 });
-      console.log(`pubkey ${k.pub}\nid     ${keyId(k.pub)}`);
+      // the public key alone, to hand out: commands that take a key take this file
+      const pub = out.replace(/\.json$/, "") + ".pub";
+      if (!fs.existsSync(pub)) fs.writeFileSync(pub, k.pub + "\n");
+      console.log(`id     ${keyId(k.pub)}\npubkey ${pub} (hybrid ML-DSA-87 + ECDSA P-384, 3.6 KB)`);
       return 0;
     }
     case "genesis": {
@@ -312,8 +317,8 @@ export async function main(argv: string[]): Promise<number> {
     case "key": {
       const op = a.pos[1];
       if (op !== "add" && op !== "revoke" && op !== "rotate") throw new Error("sigcurl key add|revoke|rotate <pubkey> --root <root.json>");
-      const key = a.pos[2];
-      if (!isHex(key, 32)) throw new Error("bad pubkey");
+      const key = pubArg(a.pos[2]);
+      if (!key) throw new Error("bad pubkey: give the key, or a file holding it");
       const root = loadKey(need(a, "root"));
       await Pub.keyOp(home.config(), flag(a, "publisher") ?? keyId(root.pub), root, op, key);
       return 0;

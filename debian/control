@@ -9,7 +9,7 @@ Rules-Requires-Root: no
 
 Package: sigcurl
 Architecture: all
-Depends: ${misc:Depends}, nodejs (>= 20), bubblewrap, curl
+Depends: ${misc:Depends}, nodejs (>= 24.7), bubblewrap, curl
 Recommends: shellcheck
 Description: verified and witnessed replacements for curl | sh
  sigcurl runs a script only when its author signed it and several public

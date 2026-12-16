@@ -78,7 +78,8 @@ test("the logs refuse a lower version, a name takeover and a bad signature", asy
   await Pub.genesis(cfg, thief);
   await assert.rejects(Pub.publish(cfg, keyId(thief.pub), thief, "hello", 99, SCRIPT_V2), /another publisher/);
   const forged = seal({ ...b, version: 50 }, signer.priv);
-  forged.sig = forged.sig.replace(/^./, (c) => (c === "0" ? "1" : "0"));
+  // one character changed inside the signature (past its "pq1:" prefix)
+  forged.sig = forged.sig.slice(0, 100) + (forged.sig[100] === "A" ? "B" : "A") + forged.sig.slice(101);
   await assert.rejects(Pub.submitAll(cfg, forged), /bad signature/);
 });
 

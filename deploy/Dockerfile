@@ -7,7 +7,8 @@ WORKDIR /src
 COPY . .
 RUN node tools/build.mjs /out
 
-FROM node:22-bookworm-slim
+# Node 24.7+: ML-DSA signatures (OpenSSL 3.5)
+FROM node:24-bookworm-slim
 # witnesses fetch with curl, so a site sees an ordinary curl request
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out /opt/sigcurl

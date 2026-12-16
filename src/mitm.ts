@@ -29,6 +29,7 @@ import * as net from "node:net";
 import * as tls from "node:tls";
 
 import { unwitnessable } from "./events.ts";
+import type { SignedAnswer } from "./signednet.ts";
 import type { WitcurlResult } from "./witcurl.ts";
 
 // Certificates
@@ -142,18 +143,22 @@ export type Conn = {
   // witnessed: the network saw these bytes, the same for everyone; refused:
   // it did not (different bytes, too few witnesses, flagged, not settled);
   // error: the site gave no bytes (404, timeout); unwitnessed: nobody can
-  // witness this request
-  result: "witnessed" | "refused" | "error" | "unwitnessed";
+  // witness this request; signed: a release your trusted publisher signed
+  // (sigcurl run --net-signed, see signednet.ts)
+  result: "witnessed" | "refused" | "error" | "unwitnessed" | "signed";
   passed: boolean; // whether the installer got the answer
   why?: string;
   sha256?: string;
   size?: number;
   witnesses?: number; // nodes that saw exactly these bytes
   quorum?: number;
+  release?: string; // --net-signed: the release these bytes are, name@version
 };
 
 export type ProxyOpts = {
-  witness: (url: string) => Promise<WitcurlResult>;
+  witness?: (url: string) => Promise<WitcurlResult>;
+  // instead of witness: only bytes a trusted publisher signed (signednet.ts)
+  signed?: (url: string) => Promise<SignedAnswer>;
   unwitnessed: "refuse" | "allow";
   say?: (line: string) => void; // told of each connection as it is decided
   mapUrl?: (url: string) => string; // tests: where the witnessed url really lives
@@ -186,6 +191,7 @@ export class WitnessProxy {
   private outer: http.Server;
   private inner: http.Server;
   private results = new Map<string, Promise<WitcurlResult>>();
+  private signedAnswers = new Map<string, Promise<SignedAnswer>>();
   private contexts = new Map<string, tls.SecureContext>();
   private refusedTls = new Set<string>(); // host:port whose client would not take our certificate
   private sockets = new Set<net.Socket>();
@@ -334,6 +340,7 @@ export class WitnessProxy {
       return void res.end("witcurl: only http and https go through this proxy\n");
     }
     const no = unwitnessableRequest(method, url, req.headers);
+    if (this.o.signed) return this.signed(res, method, url, no);
     if (no) {
       if (this.o.unwitnessed === "allow") return this.pass(req, res, method, url, no);
       this.record({ method, url, result: "unwitnessed", passed: false, why: no });
@@ -343,7 +350,7 @@ export class WitnessProxy {
     // the same url asked twice in one run gets the same, single answer
     let p = this.results.get(url);
     if (!p) {
-      p = this.o.witness(this.o.mapUrl ? this.o.mapUrl(url) : url);
+      p = this.o.witness!(this.o.mapUrl ? this.o.mapUrl(url) : url);
       this.results.set(url, p);
     }
     let r: WitcurlResult;
@@ -366,6 +373,31 @@ export class WitnessProxy {
     this.record({ method, url, result: "witnessed", passed: true, sha256: r.own, size: r.body.length, witnesses: same, quorum: r.quorum });
     res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(r.body.length) });
     res.end(method === "HEAD" ? undefined : r.body);
+  }
+
+  // --net-signed: only a release a trusted publisher signed, nothing else
+  private async signed(res: http.ServerResponse, method: string, url: string, no: string | null): Promise<void> {
+    const refuse = (why: string, status = 403, x: Partial<Conn> = {}) => {
+      this.record({ method, url, result: "refused", passed: false, why, ...x });
+      res.writeHead(status, { "content-type": "text/plain" });
+      res.end(`sigcurl: refused ${url}: ${why}\n`);
+    };
+    if (no) return refuse(`${no}; only signed downloads get through`);
+    let p = this.signedAnswers.get(url);
+    if (!p) {
+      p = this.o.signed!(url);
+      this.signedAnswers.set(url, p);
+    }
+    let a: SignedAnswer;
+    try {
+      a = await p;
+    } catch (err) {
+      return refuse((err as Error).message, 502);
+    }
+    if (!a.pass || !a.body) return refuse(a.why ?? "not signed", 403, { sha256: a.sha256, release: a.release });
+    this.record({ method, url, result: "signed", passed: true, sha256: a.sha256, size: a.body.length, release: a.release, why: `publisher ${a.publisher}` });
+    res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(a.body.length) });
+    res.end(method === "HEAD" ? undefined : a.body);
   }
 
   // --unwitnessed allow: forward the request as it is, and record what came back
@@ -395,10 +427,10 @@ export class WitnessProxy {
 }
 
 export function describe(c: Conn): string {
-  const label = { witnessed: "WITNESSED", refused: "REFUSED", error: "ERROR", unwitnessed: c.passed ? "UNWITNESSED, let through" : "UNWITNESSED, blocked" }[c.result];
+  const label = { witnessed: "WITNESSED", signed: "SIGNED", refused: "REFUSED", error: "ERROR", unwitnessed: c.passed ? "UNWITNESSED, let through" : "UNWITNESSED, blocked" }[c.result];
   const what = c.method === "GET" || c.method === "CONNECT" ? c.url : `${c.method} ${c.url}`;
   const hash = c.sha256 ? `  sha256 ${c.sha256.slice(0, 16)}  ${c.size} bytes` : "";
-  const wit = c.witnesses !== undefined ? `  ${c.witnesses} witness(es), quorum ${c.quorum}` : "";
+  const wit = c.witnesses !== undefined ? `  ${c.witnesses} witness(es), quorum ${c.quorum}` : c.release ? `  ${c.release}` : "";
   return `${label}  ${what}${hash}${wit}${c.why ? `\n      ${c.why}` : ""}`;
 }
 

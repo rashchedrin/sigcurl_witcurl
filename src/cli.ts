@@ -14,7 +14,10 @@ import * as Pub from "./publisher.ts";
 import { lintGate, lintMode } from "./lint.ts";
 import { prepare } from "./rewrite.ts";
 import * as WitcurlCli from "./witcurl_cli.ts";
-import { runSandboxed } from "./sandbox.ts";
+import { runSandboxed, runWitnessed } from "./sandbox.ts";
+import { describe, WitnessProxy, type Conn } from "./mitm.ts";
+import { SignedCache } from "./signednet.ts";
+import * as readline from "node:readline/promises";
 import { seal, type PublishBody, type TakedownBody } from "./events.ts";
 
 const HELP = `sigcurl: a verified replacement for curl | sh
@@ -34,6 +37,16 @@ Client:
   sigcurl <name>[@<v>]                     the same as cat: sigcurl service/file | sh
   sigcurl run <name>[@<v>] [opts] [-- args] verify, then run in a bwrap sandbox
       --net-none       no network (the default)
+      --net-signed     hermetic: no network, only the releases the script
+                       declares in its signed bytes ("# sigcurl-needs: <name>
+                       [@<v>] [sha256:<hex>] [<url> ...]"), checked like the
+                       script and fetched before it starts, then served at
+                       those URLs and at https://sc.invalid/<name>[@<v>];
+                       anything else is refused at once. A publisher you do
+                       not trust yet: at a terminal you are asked (yes trusts
+                       it for good); otherwise the script does not run, and
+                       you get the command to trust it. Every request is
+                       listed, and saved in $SIGCURL_HOME/runs/
       --net-raw        give the script the host's network, as it is
                        (--net, the old name, still works)
       --rw <dir>       bind <dir> read-write (repeatable)
@@ -79,7 +92,7 @@ Environment: SIGCURL_HOME (default ~/.config/sigcurl).`;
 
 type Args = { pos: string[]; flags: Map<string, string[]>; rest: string[] };
 
-const BOOL_FLAGS = new Set(["net-none", "net-raw", "no-rewrite"]);
+const BOOL_FLAGS = new Set(["net-none", "net-raw", "net-signed", "no-rewrite"]);
 // old flag names, still taken: --net could be read as on, off or isolated
 const RENAMED: Record<string, string> = { net: "net-raw" };
 
@@ -234,11 +247,34 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "run": {
-      if (flag(a, "net-none") === "1" && flag(a, "net-raw") === "1") throw new Error("--net-none or --net-raw, not both");
+      const modes = ["net-none", "net-raw", "net-signed"].filter((k) => flag(a, k) === "1");
+      if (modes.length > 1) throw new Error(`${modes.map((k) => `--${k}`).join(" or ")}, not both`);
+      const signed = modes[0] === "net-signed";
       const r = await verified(home, a);
-      const body = r.verdict.run ? prepare(r.blob!, flag(a, "no-rewrite") !== "1") : null;
+      // with the signed network every download is checked where it happens,
+      // so nested curl | sh need no rewriting
+      const body = r.verdict.run ? prepare(r.blob!, !signed && flag(a, "no-rewrite") !== "1") : null;
       if (!body || !lintGate(body, lintMode(flag(a, "lint")))) return 1;
-      return runSandboxed(body, a.rest, { net: flag(a, "net-raw") === "1", rw: a.flags.get("rw"), ro: a.flags.get("ro"), home: home.dir });
+      if (!signed) return runSandboxed(body, a.rest, { net: modes[0] === "net-raw", rw: a.flags.get("rw"), ro: a.flags.get("ro"), home: home.dir });
+      // everything the release declares, checked and fetched before it runs
+      const cache = new SignedCache(home, process.stdin.isTTY && process.stderr.isTTY ? ttyAsk : undefined);
+      const p = await cache.prepare(r);
+      if (!p.ok) {
+        for (const x of p.problems) console.error(`sigcurl: ${x}`);
+        if (p.trust.size) {
+          console.error("sigcurl: to run it, trust these publishers first:");
+          for (const [id, name] of p.trust) console.error(`  sigcurl trust ${id} ${name}`);
+        }
+        console.error("sigcurl: not run");
+        return 1;
+      }
+      for (const x of p.served) console.error(`sigcurl: needs ${x.release} (publisher ${x.publisher.slice(0, 16)}…): verified, ${x.body.length} bytes`);
+      // the proxy answers from that cache alone: it never opens a connection
+      const proxy = new WitnessProxy({ unwitnessed: "refuse", say: (l) => console.error(`sigcurl net: ${l}`), signed: (u) => cache.decide(u) });
+      console.error("sigcurl: no network; the script gets only the signed releases above (a CA for this run only)");
+      const code = await runWitnessed(body, a.rest, { rw: a.flags.get("rw"), ro: a.flags.get("ro"), proxy });
+      signedReport(home, r, proxy.log, code);
+      return code;
     }
     case "keygen": {
       const out = a.pos[1];
@@ -371,4 +407,31 @@ if (isMain(import.meta.url)) {
       process.exit(2);
     },
   );
+}
+
+// a yes/no at the terminal itself, not stdin: the script may be reading that
+async function ttyAsk(question: string): Promise<boolean> {
+  const input = fs.createReadStream("/dev/tty");
+  const rl = readline.createInterface({ input, output: process.stderr });
+  try {
+    return /^y(es)?$/i.test((await rl.question(`sigcurl: ${question} [y/N] `)).trim());
+  } catch {
+    return false;
+  } finally {
+    rl.close();
+    input.destroy();
+  }
+}
+
+// what the script asked for with --net-signed: listed and saved
+function signedReport(home: Home, root: Resolution, log: Conn[], code: number): void {
+  const b = root.event!.body as PublishBody;
+  const dir = path.join(home.dir, "runs");
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${b.content.slice(0, 12)}.json`);
+  fs.writeFileSync(file, JSON.stringify({ script: { release: `${b.name}@${b.version}`, publisher: b.publisher, sha256: b.content }, exit: code, connections: log }, null, 1));
+  const signed = log.filter((c) => c.result === "signed").length;
+  console.error(`sigcurl: ${b.name}@${b.version} made ${log.length} connection(s): ${signed} signed, ${log.length - signed} refused`);
+  for (const c of log) console.error(`  ${c.n}. ${describe(c)}`);
+  console.error(`sigcurl: the list is saved in ${file}`);
 }

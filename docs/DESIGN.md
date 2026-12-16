@@ -517,6 +517,51 @@ witnesses then disagree and the download is refused.
 and counts against each node's limits on new URLs: 20 a day per client
 address, 50 per site. An installer with many downloads can hit them.
 
+## Hermetic: `sigcurl run --net-signed`
+
+**The guarantee.** Every byte the script can read from outside was signed by
+a publisher you trust and passed the checks the script itself passed. Not
+one other bit gets in while it runs: no DNS answer, no UDP, no refusal that
+depends on a site, no timing.
+
+**How.** A release declares its downloads in its own signed bytes, one line
+each, so the logs, the nodes and older clients need no change:
+
+```
+# sigcurl-needs: <name>[@<version>] [sha256:<hex>] [<url> ...]
+```
+
+Before the script starts, sigcurl resolves every needed release (and what
+each of those declares, one version per name), with the full checks:
+signed by an active key, a quorum of logs with fresh, gossiped heads, not
+withdrawn, not flagged, publisher trusted. No version means the latest the
+logs agree on; a `sha256:` pins exact bytes. A publisher you do not trust
+yet is asked about at the terminal (yes trusts it for good, as `sigcurl
+trust` does); without a terminal, or on no, the script does not run and you
+get the `sigcurl trust` command. Every blob is fetched from the logs'
+mirrors and checked by its hash. Any failure, and nothing runs.
+
+Then the script runs in the sandbox with no network but loopback, and the
+proxy (the same relay and per-run CA as witcurl's) answers from that cache
+alone: a declared URL, or a release by name at
+`https://sc.invalid/<name>[@<version>]` (`.invalid` is reserved), gets its
+bytes; anything else gets the same refusal at once. The proxy opens no
+connection, so nothing leaves the machine either. Every request is listed
+and saved in `$SIGCURL_HOME/runs/`.
+
+**What it costs.** Installers must list what they download, with the URLs
+they use. One that decides what to fetch from a server's answer (a version
+API, a mirror list) cannot run this way: its author has to publish those
+files as releases and name them.
+
+**What is left.**
+- "Latest" is the latest the network knows. Gossip and fresh heads keep a
+  log from hiding a release from you, but an author may simply not publish
+  one, and a release younger than `max_age_s` may not have reached you yet.
+- Trust given at the prompt is permanent until `sigcurl untrust`.
+- Until authors publish their own files, a publisher you trust can sign
+  someone else's hashes as a mirror; you then trust that mirror for them.
+
 ## ShellCheck (a linter, not a malware scanner)
 
 Before `cat`, `run` or `verify` hands over the bytes, sigcurl and witcurl run
@@ -657,4 +702,5 @@ src/witcurl_cli.ts  the witcurl CLI                   bin/sigcurl, bin/witcurl  
 src/lint.ts       ShellCheck gate                 src/rewrite.ts   nested curl | sh to witcurl
 src/moderation.ts moderators, reputation          src/limits.ts    rate limits (Bend admit)
 src/pow.ts        proof of work                   src/mitm.ts      run: the witnessing proxy, the run's CA
+src/signednet.ts  run --net-signed: needs, cache
 ```

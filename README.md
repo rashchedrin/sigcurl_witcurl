@@ -16,7 +16,11 @@ witcurl run --net-raw https://sh.rustup.rs   # the host's network as it is; noth
 ```
 
 `sigcurl run` has no network by default (`--net-none`); `--net-raw` gives it
-the host's. The drop-in form `witcurl URL | sh` (or `sigcurl cat name | sh`)
+the host's. `--net-signed` is hermetic: the script gets only the releases it
+declares in its own signed bytes (`# sigcurl-needs: rust/rustup-init <url>`),
+each signed by a publisher you trust, checked and fetched before it starts;
+not one other byte from the internet reaches it
+([how](docs/DESIGN.md#hermetic-sigcurl-run---net-signed)). The drop-in form `witcurl URL | sh` (or `sigcurl cat name | sh`)
 still works and makes the same checks, but then your shell runs the script
 with your full permissions, outside the sandbox.
 

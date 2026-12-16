@@ -24,6 +24,23 @@ not one other byte from the internet reaches it
 still works and makes the same checks, but then your shell runs the script
 with your full permissions, outside the sandbox.
 
+Whatever the install page says, it maps onto one `run`:
+
+| The page says | Run |
+|---|---|
+| `curl -fsSL URL \| sh` or `\| bash` | `witcurl run URL` (the script's own `#!` line picks bash or sh; `--shell bash` to force one) |
+| `curl … \| sh -s -- -y --foo` | `witcurl run URL -- -y --foo` |
+| `curl … \| FOO=1 sh` | `witcurl run URL --env FOO=1` (nothing else comes from your environment) |
+| `curl --proto '=https' …` | `witcurl run URL` (a plain `http://` URL is refused unless `--allow-http`) |
+| `curl … \| sudo sh` | not in the sandbox: the script runs as you, never as root. `witcurl check URL` still tells you whether the bytes can be trusted |
+
+**For publishers:** `sigcurl needs record install.sh --write` runs your
+installer in the sandbox with the witnessed network and writes what it
+downloads into it as `# sigcurl-needs:` lines (each download must already be
+a signed release; it says which are not). Sign and publish the script, and
+`sigcurl run --net-signed` runs it hermetically. `--check` in CI tells you
+when the lines are out of date.
+
 ## The job
 
 *When I install a tool from its website, I want to run its one-line installer

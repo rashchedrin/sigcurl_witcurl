@@ -12,7 +12,7 @@ import { alarms, deepAlarms, deepHistory, HIGH, urlHistory } from "./alarms.ts";
 import { witcurl, mark, moderators, prove, rate, reputation, scriptsOnPage, setModerators, type WitcurlResult } from "./witcurl.ts";
 import { lintGate, lintMode } from "./lint.ts";
 import { prepare, rewritePath } from "./rewrite.ts";
-import { runSandboxed, runWitnessed } from "./sandbox.ts";
+import { parseEnv, runSandboxed, runWitnessed } from "./sandbox.ts";
 import { describe, WitnessProxy, type Conn } from "./mitm.ts";
 import { MAX_DOWNLOAD, MAX_SCRIPT } from "./witness.ts";
 
@@ -41,6 +41,18 @@ const HELP = `witcurl: curl | sh, witnessed by the sigcurl log network
                          the script (nested curl | sh still go through witcurl)
       (--net and --net-direct, the old names of --net-witnessed and
       --net-raw, still work)
+      --rw <dir>, --ro <dir>   bind <dir> read-write / read-only (repeatable)
+      --env K=V          set a variable for the script (repeatable), as in
+                         curl | K=V sh; nothing else comes from your
+                         environment
+      --shell <name>     bash, zsh, sh or a path; by default the script's #!
+                         line, else /bin/sh
+      Arguments after -- go to the script: curl ... | sh -s -- -y becomes
+      witcurl run URL -- -y. The script runs as you, never as root: an
+      installer that needs sudo (curl ... | sudo sh) cannot run in the
+      sandbox; witcurl check URL tells you whether its bytes can be trusted.
+      --allow-http       a plain http:// URL (refused by default, as with
+                         curl --proto =https)
   witcurl check <url>                    the report only
       --page <url>       instead of <url>: the install page; witcurl finds
                          the curl | sh line on it (and asks, if there are
@@ -107,7 +119,7 @@ function parse(argv: string[]): Args {
         console.error(`witcurl: --${k} is now --${RENAMED[k]}; the old name still works`);
         k = RENAMED[k];
       }
-      const v = ["net-witnessed", "net-none", "net-raw", "no-rewrite", "write", "no-keep", "accept-fresh", "all", "json", "raw", "deep"].includes(k) ? "1" : argv[++i];
+      const v = ["net-witnessed", "net-none", "net-raw", "allow-http", "no-rewrite", "write", "no-keep", "accept-fresh", "all", "json", "raw", "deep"].includes(k) ? "1" : argv[++i];
       if (v === undefined) throw new Error(`${x} needs a value`);
       a.flags.set(k, [...(a.flags.get(k) ?? []), v]);
     } else a.pos.push(x);
@@ -170,6 +182,11 @@ async function witnessed(home: Home, a: Args, url: string | undefined): Promise<
   const page = flag(a, "page");
   if (!url && page) url = await fromPage(page, atTerminal());
   if (!url) throw new Error("witcurl <url>");
+  // the URL you typed must be https, as with curl --proto =https; a nested
+  // call (SIGCURL_CHAIN) keeps what the outer script asked for
+  if (/^http:/i.test(url) && flag(a, "allow-http") !== "1" && !process.env.SIGCURL_CHAIN) {
+    throw new Error(`${url} is plain http: anyone on the way can change it for everyone (--allow-http to take it anyway)`);
+  }
   const r = await witcurl(home, url, witcurlOpts(a));
   report(r);
   return r;
@@ -205,7 +222,7 @@ export async function main(argv: string[]): Promise<number> {
       // happens, so nested curl | sh need no rewriting (loops are still refused)
       const body = r.verdict.run ? prepare(r.body, !net && flag(a, "no-rewrite") !== "1") : null;
       if (!body || !lintGate(body, lintMode(flag(a, "lint")))) return 1;
-      if (!net) return runSandboxed(body, a.rest, { net: direct, rw: a.flags.get("rw"), ro: a.flags.get("ro"), home: home.dir });
+      if (!net) return runSandboxed(body, a.rest, { net: direct, rw: a.flags.get("rw"), ro: a.flags.get("ro"), shell: flag(a, "shell"), env: parseEnv(a.flags.get("env")), home: home.dir });
       const o = witcurlOpts(a);
       const proxy = new WitnessProxy({
         unwitnessed: unw,
@@ -213,7 +230,7 @@ export async function main(argv: string[]): Promise<number> {
         witness: (u) => witcurl(home, u, { ...o, max: MAX_DOWNLOAD, keepMax: MAX_SCRIPT }),
       });
       console.error(`witcurl: network through the witness proxy (unwitnessed: ${unw}); a CA for this run only`);
-      const code = await runWitnessed(body, a.rest, { rw: a.flags.get("rw"), ro: a.flags.get("ro"), proxy });
+      const code = await runWitnessed(body, a.rest, { rw: a.flags.get("rw"), ro: a.flags.get("ro"), shell: flag(a, "shell"), env: parseEnv(a.flags.get("env")), proxy });
       netReport(home, r, proxy.log, code);
       return code;
     }

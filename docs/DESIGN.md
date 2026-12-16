@@ -549,6 +549,14 @@ bytes; anything else gets the same refusal at once. The proxy opens no
 connection, so nothing leaves the machine either. Every request is listed
 and saved in `$SIGCURL_HOME/runs/`.
 
+**Writing the lines.** `sigcurl needs record <file> [-- args]` runs the
+installer in the sandbox with witcurl's witnessed network, looks up each
+download's hash in the logs and prints the matching lines, pinned by
+`sha256:` (`--latest`: by name only). `--write` puts them right after the
+`#!` line and leaves the rest of the file byte for byte; `--check` exits 1
+when they are out of date. A download no release carries yet is listed,
+and nothing is written until every one is a release.
+
 **What it costs.** Installers must list what they download, with the URLs
 they use. One that decides what to fetch from a server's answer (a version
 API, a mirror list) cannot run this way: its author has to publish those
@@ -702,5 +710,5 @@ src/witcurl_cli.ts  the witcurl CLI                   bin/sigcurl, bin/witcurl  
 src/lint.ts       ShellCheck gate                 src/rewrite.ts   nested curl | sh to witcurl
 src/moderation.ts moderators, reputation          src/limits.ts    rate limits (Bend admit)
 src/pow.ts        proof of work                   src/mitm.ts      run: the witnessing proxy, the run's CA
-src/signednet.ts  run --net-signed: needs, cache
+src/signednet.ts  run --net-signed: needs, cache   src/needs.ts     sigcurl needs record
 ```

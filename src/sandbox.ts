@@ -14,7 +14,8 @@ export type SandboxOpts = {
   net?: boolean; // share the host network (off by default)
   rw?: string[]; // host directories to bind read-write, at the same path
   ro?: string[]; // host directories to bind read-only, at the same path
-  shell?: string; // interpreter, /bin/sh by default
+  shell?: string; // interpreter: by default the script's #! line, else /bin/sh
+  env?: Record<string, string>; // variables the user set (--env K=V); nothing else from the host
   // nested witcurl inside the sandbox: sigcurl and node read-only, and a copy
   // of the user's sigcurl home (so a script cannot edit the real trust
   // store); the rewritten calls carry their own SIGCURL_CHAIN
@@ -33,6 +34,47 @@ const CA_PATHS = ["/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/cert.pem", "/e
 const CA_VARS = ["SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO", "PIP_CERT", "AWS_CA_BUNDLE", "CARGO_HTTP_CAINFO"];
 
 const SIGCURL_DIR = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+
+// What runs the script: the shell asked for (a name like bash, or a path),
+// else its own #! line, else /bin/sh. Only what /usr holds exists inside the
+// sandbox, so an interpreter must be there; #!/usr/bin/env NAME means NAME.
+export function interpreter(blob: Buffer, shell?: string): string[] {
+  const where = (name: string) => {
+    if (!/^[A-Za-z0-9._+-]+$/.test(name)) throw new Error(`no such interpreter: ${name}`);
+    for (const d of ["/usr/bin", "/usr/local/bin", "/usr/sbin"]) if (fs.existsSync(path.join(d, name))) return path.join(d, name);
+    throw new Error(`the script asks for ${name}, which is not installed (only /usr is in the sandbox)`);
+  };
+  const inside = (p: string) => {
+    const q = p.replace(/^\/(bin|sbin|lib)\//, "/usr/$1/");
+    if (!q.startsWith("/usr/")) throw new Error(`the interpreter ${p} is outside /usr, so not in the sandbox`);
+    if (!fs.existsSync(q)) throw new Error(`the script asks for ${p}, which is not installed`);
+    return p;
+  };
+  if (shell) return [shell.includes("/") ? inside(shell) : where(shell)];
+  const first = blob.subarray(0, 256).toString("latin1").split("\n")[0];
+  if (!first.startsWith("#!")) return ["/bin/sh"];
+  const [prog, ...rest] = first.slice(2).trim().split(/\s+/);
+  if (!prog) return ["/bin/sh"];
+  if (/\/env$/.test(prog)) {
+    const args = rest.filter((x) => x !== "-S");
+    if (!args.length) throw new Error(`a #! line with env and nothing to run: ${first}`);
+    return [where(args[0]), ...args.slice(1)];
+  }
+  return [inside(prog), ...rest];
+}
+
+const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+// --env K=V, repeatable: what curl | K=V sh would set
+export function parseEnv(kv: string[] = []): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const x of kv) {
+    const i = x.indexOf("=");
+    if (i < 1 || !ENV_KEY.test(x.slice(0, i))) throw new Error(`--env ${x}: give NAME=value`);
+    out[x.slice(0, i)] = x.slice(i + 1);
+  }
+  return out;
+}
 
 export function bwrapArgs(work: string, script: string, args: string[], o: SandboxOpts = {}): string[] {
   const a = [
@@ -54,6 +96,8 @@ export function bwrapArgs(work: string, script: string, args: string[], o: Sandb
     "--setenv", "HOME", "/work",
     "--setenv", "TMPDIR", "/tmp",
   ];
+  // the user's variables first: the network settings below win over them
+  for (const [k, v] of Object.entries(o.env ?? {})) a.push("--setenv", k, v);
   if (o.net) {
     a.push("--share-net");
     for (const f of ["/etc/resolv.conf", "/etc/hosts", "/etc/ssl", "/etc/ca-certificates", "/etc/nsswitch.conf"]) a.push("--ro-bind-try", f, f);
@@ -81,7 +125,8 @@ export function bwrapArgs(work: string, script: string, args: string[], o: Sandb
   }
   for (const d of o.ro ?? []) a.push("--ro-bind", path.resolve(d), path.resolve(d));
   for (const d of o.rw ?? []) a.push("--bind", path.resolve(d), path.resolve(d));
-  a.push(...relay, o.shell ?? "/bin/sh", "/work/" + script, ...args);
+  const run = o.shell ? interpreter(Buffer.alloc(0), o.shell) : interpreter(fs.existsSync(path.join(work, script)) ? fs.readFileSync(path.join(work, script)) : Buffer.alloc(0));
+  a.push(...relay, ...run, "/work/" + script, ...args);
   return a;
 }
 

@@ -15,6 +15,8 @@ import { Home, resolve, type Config } from "../src/client.ts";
 import { LogNode } from "../src/node.ts";
 import * as Pub from "../src/publisher.ts";
 import { parseNeeds, SignedCache } from "../src/signednet.ts";
+import { record, withNeeds } from "../src/needs.ts";
+import * as http from "node:http";
 import { main } from "../src/cli.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sigcurl-signednet-"));
@@ -46,7 +48,7 @@ const script = (needs: string, body = "echo hi") => Buffer.from(`#!/bin/sh\n# si
 
 before(async () => {
   const nodes: LogNode[] = [];
-  for (let i = 0; i < 3; i++) nodes.push(new LogNode(path.join(tmp, `log${i}`), [], { powBits: 8, limitScale: 1000 }));
+  for (let i = 0; i < 3; i++) nodes.push(new LogNode(path.join(tmp, `log${i}`), [], { powBits: 8, limitScale: 1000, allowPrivate: true, jitterMs: 0, watchPowBits: 6, refreshPowBits: 4 }));
   const urls: string[] = [];
   for (const n of nodes) {
     const s = await n.listen(0, "127.0.0.1", 0);
@@ -54,7 +56,7 @@ before(async () => {
     urls.push(`http://127.0.0.1:${(s.address() as AddressInfo).port}`);
   }
   nodes.forEach((n, i) => (n.peers = nodes.map((m, j) => ({ url: urls[j], key: m.key.pub })).filter((_, j) => j !== i)));
-  cfg = { logs: nodes.map((n, i) => ({ url: urls[i], key: n.key.pub })), quorum: 2, max_age_s: 3600 };
+  cfg = { logs: nodes.map((n, i) => ({ url: urls[i], key: n.key.pub })), quorum: 2, max_age_s: 3600, settle_s: 0 };
   tool = await publisher();
   rust = await publisher();
   await Pub.publish(cfg, rust.id, rust.signer, "rust/rustup-init", 1, BIN);
@@ -192,4 +194,44 @@ test("sigcurl run --net-signed with an untrusted dependency and nobody to ask: n
   assert.ok(said.some((l) => l.includes(`sigcurl trust ${rust.id} rust`)), said.join("\n"));
   assert.ok(said.some((l) => /not run/.test(l)));
   assert.ok(!fs.existsSync(path.join(h.dir, "runs")));
+});
+
+test("needs lines go right after the #! line, replace old ones, and leave the rest byte for byte", () => {
+  const a = "#!/bin/sh\n# sigcurl-needs: old/x\necho 1\n# sigcurl-needs: old/y\necho 2\n";
+  const b = withNeeds(a, ["# sigcurl-needs: new/z"]);
+  assert.equal(b, "#!/bin/sh\n# sigcurl-needs: new/z\necho 1\necho 2\n");
+  assert.equal(withNeeds(b, ["# sigcurl-needs: new/z"]), b);
+  assert.equal(withNeeds("echo 1\n", ["# sigcurl-needs: n/a"]), "# sigcurl-needs: n/a\necho 1\n");
+});
+
+test("sigcurl needs record: what the installer downloads becomes its needs lines; then --net-signed runs it", { skip: !hasBwrap && "needs bubblewrap" }, async () => {
+  const site = http.createServer((req, res) => res.end(req.url === "/rustup-init" ? BIN : "not published anywhere"));
+  servers.push(site);
+  await new Promise<void>((ok) => site.listen(0, "127.0.0.1", () => ok()));
+  const base = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
+  // https://rust.example/... stands for a real host; the witnesses fetch it from the test site
+  const mapUrl = (u: string) => u.replace("https://rust.example", base);
+  const h = home([tool.id, rust.id]);
+  const quiet = { say: () => undefined, mapUrl };
+  const body = "#!/bin/sh\nset -e\ncurl -fsS https://rust.example/rustup-init -o /tmp/r\necho installed > /dev/null\n";
+  const r = await record(h, Buffer.from(body), [], quiet);
+  assert.equal(r.code, 0);
+  const line = `# sigcurl-needs: rust/rustup-init@1 sha256:${sha256hex(BIN)} https://rust.example/rustup-init`;
+  assert.deepEqual(r.lines, [line]);
+  assert.deepEqual([r.unpublished, r.refused], [[], []]);
+  assert.deepEqual((await record(h, Buffer.from(body), [], { ...quiet, latest: true })).lines, ["# sigcurl-needs: rust/rustup-init https://rust.example/rustup-init"]);
+  // a download no release carries: listed, with no line for it
+  const other = await record(h, Buffer.from("#!/bin/sh\ncurl -fsS https://rust.example/other -o /tmp/o\n"), [], quiet);
+  assert.deepEqual(other.lines, []);
+  assert.deepEqual(other.unpublished.map((u) => u.url), ["https://rust.example/other"]);
+  // signed and published with those lines, it runs hermetically
+  await Pub.publish(cfg, tool.id, tool.signer, "tool/recorded", 1, Buffer.from(withNeeds(body, r.lines)));
+  const prev = process.env.SIGCURL_HOME;
+  process.env.SIGCURL_HOME = h.dir;
+  try {
+    assert.equal(await main(["run", "tool/recorded", "--net-signed"]), 0);
+  } finally {
+    if (prev === undefined) delete process.env.SIGCURL_HOME;
+    else process.env.SIGCURL_HOME = prev;
+  }
 });

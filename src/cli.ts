@@ -14,9 +14,10 @@ import * as Pub from "./publisher.ts";
 import { lintGate, lintMode } from "./lint.ts";
 import { prepare } from "./rewrite.ts";
 import * as WitcurlCli from "./witcurl_cli.ts";
-import { runSandboxed, runWitnessed } from "./sandbox.ts";
+import { parseEnv, runSandboxed, runWitnessed } from "./sandbox.ts";
 import { describe, WitnessProxy, type Conn } from "./mitm.ts";
 import { SignedCache } from "./signednet.ts";
+import * as Needs from "./needs.ts";
 import * as readline from "node:readline/promises";
 import { seal, type PublishBody, type TakedownBody } from "./events.ts";
 
@@ -51,6 +52,13 @@ Client:
                        (--net, the old name, still works)
       --rw <dir>       bind <dir> read-write (repeatable)
       --ro <dir>       bind <dir> read-only (repeatable)
+      --env K=V        set a variable for the script (repeatable), as in
+                       curl | K=V sh; nothing else comes from your environment
+      --shell <name>   bash, zsh, sh or a path; by default the script's #!
+                       line, else /bin/sh
+      Arguments after -- go to the script, as with curl | sh -s -- args.
+      The script runs as you, never as root: an installer that needs sudo
+      cannot run in the sandbox.
   sigcurl lock <name>[@<v>]                verify, then pin it in ./sigcurl.lock
   Common: --lock <file> (default ./sigcurl.lock when present)
           --min-reputation <n>  also count moderators your moderators rate >= n
@@ -68,6 +76,16 @@ Publisher:
   sigcurl genesis --root <root.json>       create the publisher identity
   sigcurl key add|revoke|rotate <pubkey> --root <root.json>
   sigcurl publish <file> --name <n> --version <v> --key <signer.json> --publisher <id>
+  sigcurl needs record <file> [--write|--check] [--latest] [-- args]
+                                           run your installer in the sandbox with
+                                           the witnessed network, and print what it
+                                           downloads as "# sigcurl-needs:" lines
+                                           (the releases with those exact bytes,
+                                           pinned by sha256; --latest: by name);
+                                           --write puts them after the #! line,
+                                           --check exits 1 if the file's lines
+                                           are out of date. Then sign and publish
+                                           it, and sigcurl run --net-signed runs it
   sigcurl withdraw <name>@<v> --key <signer.json> --publisher <id> [--reason text]
                                          withdraw one release, for good
 
@@ -92,7 +110,7 @@ Environment: SIGCURL_HOME (default ~/.config/sigcurl).`;
 
 type Args = { pos: string[]; flags: Map<string, string[]>; rest: string[] };
 
-const BOOL_FLAGS = new Set(["net-none", "net-raw", "net-signed", "no-rewrite"]);
+const BOOL_FLAGS = new Set(["net-none", "net-raw", "net-signed", "no-rewrite", "write", "check", "latest"]);
 // old flag names, still taken: --net could be read as on, off or isolated
 const RENAMED: Record<string, string> = { net: "net-raw" };
 
@@ -255,7 +273,7 @@ export async function main(argv: string[]): Promise<number> {
       // so nested curl | sh need no rewriting
       const body = r.verdict.run ? prepare(r.blob!, !signed && flag(a, "no-rewrite") !== "1") : null;
       if (!body || !lintGate(body, lintMode(flag(a, "lint")))) return 1;
-      if (!signed) return runSandboxed(body, a.rest, { net: modes[0] === "net-raw", rw: a.flags.get("rw"), ro: a.flags.get("ro"), home: home.dir });
+      if (!signed) return runSandboxed(body, a.rest, { net: modes[0] === "net-raw", rw: a.flags.get("rw"), ro: a.flags.get("ro"), shell: flag(a, "shell"), env: parseEnv(a.flags.get("env")), home: home.dir });
       // everything the release declares, checked and fetched before it runs
       const cache = new SignedCache(home, process.stdin.isTTY && process.stderr.isTTY ? ttyAsk : undefined);
       const p = await cache.prepare(r);
@@ -272,7 +290,7 @@ export async function main(argv: string[]): Promise<number> {
       // the proxy answers from that cache alone: it never opens a connection
       const proxy = new WitnessProxy({ unwitnessed: "refuse", say: (l) => console.error(`sigcurl net: ${l}`), signed: (u) => cache.decide(u) });
       console.error("sigcurl: no network; the script gets only the signed releases above (a CA for this run only)");
-      const code = await runWitnessed(body, a.rest, { rw: a.flags.get("rw"), ro: a.flags.get("ro"), proxy });
+      const code = await runWitnessed(body, a.rest, { rw: a.flags.get("rw"), ro: a.flags.get("ro"), shell: flag(a, "shell"), env: parseEnv(a.flags.get("env")), proxy });
       signedReport(home, r, proxy.log, code);
       return code;
     }
@@ -298,6 +316,37 @@ export async function main(argv: string[]): Promise<number> {
       const root = loadKey(need(a, "root"));
       await Pub.keyOp(home.config(), flag(a, "publisher") ?? keyId(root.pub), root, op, key);
       return 0;
+    }
+    case "needs": {
+      if (a.pos[1] !== "record" || !a.pos[2]) throw new Error("sigcurl needs record <file> [--write|--check] [--latest] [-- args]");
+      const file = a.pos[2];
+      const text = fs.readFileSync(file, "utf8");
+      const r = await Needs.record(home, Buffer.from(text), a.rest, {
+        latest: flag(a, "latest") === "1",
+        rw: a.flags.get("rw"),
+        ro: a.flags.get("ro"),
+        shell: flag(a, "shell"),
+        env: parseEnv(a.flags.get("env")),
+        say: (l) => console.error(`sigcurl net: ${l}`),
+      });
+      Needs.report(r, (l) => console.error(l));
+      const complete = r.refused.length === 0 && r.unpublished.length === 0;
+      const next = Needs.withNeeds(text, r.lines);
+      if (flag(a, "check") === "1") {
+        if (next === text && complete && r.code === 0) return 0;
+        console.error(r.code !== 0 ? `sigcurl needs: the script failed (exit ${r.code}), so what it downloads may be missing` : complete ? `sigcurl needs: ${file} is out of date: sigcurl needs record ${file} --write` : "sigcurl needs: not every download is a release yet (above)");
+        return 1;
+      }
+      for (const l of r.lines) console.log(l);
+      if (!complete) {
+        if (flag(a, "write") === "1") console.error(`sigcurl needs: ${file} not written: every download must be a signed release first`);
+        return 1;
+      }
+      if (flag(a, "write") === "1") {
+        if (next !== text) fs.writeFileSync(file, next);
+        console.error(next === text ? `sigcurl needs: ${file} is up to date` : `sigcurl needs: wrote ${r.lines.length} line(s) to ${file}; sign and publish it next`);
+      }
+      return r.code === 0 ? 0 : 1;
     }
     case "publish": {
       const file = a.pos[1];

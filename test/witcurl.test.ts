@@ -227,7 +227,7 @@ test("recursive: a nested curl | sh inside a witnessed script goes through witcu
   const bin = path.join(import.meta.dirname, "..", "bin");
   // async: the nodes and the site live in this process and must keep serving
   const run = (k = "outer") => new Promise<{ stdout: string; stderr: string }>((ok) => {
-    const c = spawn("sh", ["-c", `witcurl ${site}/s/${k}.sh | sh`], { env: { ...process.env, SIGCURL_HOME: h.dir, PATH: `${bin}:${process.env.PATH}` } });
+    const c = spawn("sh", ["-c", `witcurl --allow-http ${site}/s/${k}.sh | sh`], { env: { ...process.env, SIGCURL_HOME: h.dir, PATH: `${bin}:${process.env.PATH}` } });
     let stdout = "";
     let stderr = "";
     c.stdout.on("data", (d) => (stdout += d));
@@ -490,7 +490,7 @@ test("--page without a URL: one script is used, several are listed, never asked 
   const prev = process.env.SIGCURL_HOME;
   process.env.SIGCURL_HOME = h.dir;
   try {
-    assert.equal(await main(["check", "--page", `${site}/docs`]), 0);
+    assert.equal(await main(["check", "--allow-http", "--page", `${site}/docs`]), 0);
     // the front page names many: without a terminal, witcurl lists them and stops
     await assert.rejects(main(["--page", `${site}/`]), (err: Error) => /names \d+ scripts; pick one/.test(err.message) && err.message.includes(`1) ${site}/s/`) && /witcurl <url> --page/.test(err.message));
   } finally {

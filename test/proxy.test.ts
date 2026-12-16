@@ -266,7 +266,7 @@ test("witcurl run: the witnessed network by default; --net-none none; old names 
   console.error = (...x: unknown[]) => void said.push(x.join(" "));
   const net = async (...flags: string[]) => {
     fs.rmSync(path.join(out, "net.txt"), { force: true });
-    const code = await main(["run", url, ...flags, "--rw", out]);
+    const code = await main(["run", url, "--allow-http", ...flags, "--rw", out]);
     return { code, seen: fs.readFileSync(path.join(out, "net.txt"), "utf8").trim() };
   };
   try {
@@ -294,6 +294,35 @@ test("sigcurl run: --net is the old name of --net-raw, and says so", async () =>
     assert.ok(said.some((l) => /--net is now --net-raw/.test(l)), said.join("\n"));
   } finally {
     console.error = err;
+    if (prev === undefined) delete process.env.SIGCURL_HOME;
+    else process.env.SIGCURL_HOME = prev;
+  }
+});
+
+test("witcurl run: the script's own #! shell, --shell, --env and arguments after --, as curl | K=V bash -s -- args", { skip: !hasBwrap && "needs bubblewrap" }, async () => {
+  const out = fs.mkdtempSync(path.join(tmp, "shout-"));
+  const bodies: Record<string, string> = {
+    "/bash.sh": `#!/usr/bin/env bash\nif [[ -n "$BASH_VERSION" ]]; then echo "bash $FOO $*" > ${out}/r.txt; fi\n`,
+    "/plain.sh": `echo "$0 $FOO" > ${out}/r.txt\n`,
+  };
+  const srv = http.createServer((req, res) => res.end(bodies[req.url ?? ""] ?? ""));
+  servers.push(srv);
+  await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", () => ok()));
+  const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+  const prev = process.env.SIGCURL_HOME;
+  process.env.SIGCURL_HOME = home().dir;
+  const run = async (...a: string[]) => {
+    fs.rmSync(path.join(out, "r.txt"), { force: true });
+    assert.equal(await main(["run", "--allow-http", "--net-none", "--rw", out, ...a]), 0);
+    return fs.readFileSync(path.join(out, "r.txt"), "utf8").trim();
+  };
+  try {
+    assert.equal(await run(`${base}/bash.sh`, "--env", "FOO=bar", "--", "-y", "--x"), "bash bar -y --x");
+    assert.equal(await run(`${base}/plain.sh`), "/work/script");
+    assert.equal(await run(`${base}/plain.sh`, "--shell", "bash", "--env", "FOO=1"), "/work/script 1");
+    await assert.rejects(main(["run", "--net-none", `${base}/plain.sh`]), /plain http/);
+    await assert.rejects(main(["run", "--allow-http", `${base}/plain.sh`, "--env", "1X=y"]), /NAME=value/);
+  } finally {
     if (prev === undefined) delete process.env.SIGCURL_HOME;
     else process.env.SIGCURL_HOME = prev;
   }

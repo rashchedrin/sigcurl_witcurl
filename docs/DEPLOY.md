@@ -114,6 +114,24 @@ The node is then at `https://sigcurl-node2.fly.dev`. Fly terminates TLS at
 its edge with a CA certificate, so this is the one setup where clients check
 a CA instead of the node's key; replies are still signed by the node.
 
+## On the machine itself, in one command
+
+Logged in to the machine (a VM, or a box at home with a public address), from
+a checkout of this repository:
+
+```bash
+witcurl node install --dry-run                                  # what it would change
+witcurl node install --public-ip <ip> --peer https://<other>=<key>
+```
+
+It runs `deploy/install-vm.sh` (below) with sudo, after showing what it will
+change and asking; `--yes` skips the question. The key lives in the Docker
+volume `deploy_data` and is never replaced. When the node answers, it prints
+the `sigcurl log add` line for users, the `--peer` value for other operators,
+and the firewall rules for Google Cloud, Oracle and ufw. `witcurl node status`
+shows whether it runs; `witcurl node uninstall` stops it and keeps the key
+and log (`--purge` deletes them, after asking).
+
 ## Manual VM setup (any provider, or a machine at home)
 
 1. Create an Ubuntu 24.04 VM and allow TCP 443 to it.

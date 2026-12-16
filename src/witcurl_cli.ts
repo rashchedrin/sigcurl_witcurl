@@ -4,7 +4,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as readline from "node:readline/promises";
 
-import { isMain } from "./main.ts";
+import { atTty, isMain, ttyAsk } from "./main.ts";
+import { NODE_HELP, nodeCli } from "./nodeinstall.ts";
 
 import { isHex, keyId, type KeyPair } from "./crypto.ts";
 import { Home, syncLog } from "./client.ts";
@@ -86,6 +87,7 @@ const HELP = `witcurl: curl | sh, witnessed by the sigcurl log network
                                        nodes, from which address
   witcurl prove <file>                   show the signed witnesses of these exact
                                        bytes: which URL served them, and when
+${NODE_HELP.replace(/^  node/gm, "  witcurl node")}
   witcurl rewrite <file-or-dir> [--write]  rewrite curl | sh, wget | bash,
                                        sh -c "$(curl ..)", bash <(curl ..) in
                                        your scripts to witcurl (dry run by default)
@@ -119,7 +121,7 @@ function parse(argv: string[]): Args {
         console.error(`witcurl: --${k} is now --${RENAMED[k]}; the old name still works`);
         k = RENAMED[k];
       }
-      const v = ["net-witnessed", "net-none", "net-raw", "allow-http", "no-rewrite", "write", "no-keep", "accept-fresh", "all", "json", "raw", "deep"].includes(k) ? "1" : argv[++i];
+      const v = ["net-witnessed", "net-none", "net-raw", "allow-http", "no-web", "dry-run", "yes", "purge", "no-rewrite", "write", "no-keep", "accept-fresh", "all", "json", "raw", "deep"].includes(k) ? "1" : argv[++i];
       if (v === undefined) throw new Error(`${x} needs a value`);
       a.flags.set(k, [...(a.flags.get(k) ?? []), v]);
     } else a.pos.push(x);
@@ -204,6 +206,8 @@ export async function main(argv: string[]): Promise<number> {
     case "help":
       console.log(HELP);
       return 0;
+    case "node":
+      return nodeCli(a.pos[1] ?? "", (k) => flag(a, k), (k) => a.flags.get(k), home.config().logs, atTty() ? ttyAsk : undefined);
     case "check": {
       const r = await witnessed(home, a, a.pos[1]);
       if (!r.verdict.run) return 1;

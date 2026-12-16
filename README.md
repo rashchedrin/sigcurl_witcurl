@@ -141,6 +141,27 @@ bytes *you* got.
 
 **More:** [design, guarantees and threat model](docs/DESIGN.md) · [packaging and distribution](docs/PACKAGING.md) · [deploying nodes](docs/DEPLOY.md) · [how Bend2 was installed without `curl | sh`](INSTALL.md)
 
+## Run a node
+
+Any Ubuntu or Debian machine with a public address can be a log and witness
+node, for both tools:
+
+```bash
+witcurl node install --dry-run   # shows every change it would make, and stops
+witcurl node install             # the same, then asks, then does it
+```
+
+It installs Docker from the distribution's archive, starts the node on port
+443 with its own key (made once, never replaced), and unless `--no-web` gets
+a Let's Encrypt certificate for the machine's address for the browser port,
+8443. Its peers are the logs in your config, or `--peer https://<address>=<key>`;
+behind NAT (most cloud VMs) give `--public-ip`. At the end it prints the
+lines to share (`sigcurl log add …` for users, `--peer …` for other
+operators) and the firewall rules to open. `witcurl node status` and
+`witcurl node uninstall` (`--purge` also deletes the key) do the rest;
+`sigcurl node install` is the same command. More in
+[docs/DEPLOY.md](docs/DEPLOY.md).
+
 ## License
 
 [Apache License 2.0](LICENSE).

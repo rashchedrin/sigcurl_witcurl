@@ -3,7 +3,8 @@
 
 import * as fs from "node:fs";
 
-import { isMain } from "./main.ts";
+import { atTty, isMain, ttyAsk } from "./main.ts";
+import { NODE_HELP, nodeCli } from "./nodeinstall.ts";
 import { nodeFetch, registerPin } from "./tls.ts";
 import * as path from "node:path";
 
@@ -18,7 +19,6 @@ import { parseEnv, runSandboxed, runWitnessed } from "./sandbox.ts";
 import { describe, WitnessProxy, type Conn } from "./mitm.ts";
 import { SignedCache } from "./signednet.ts";
 import * as Needs from "./needs.ts";
-import * as readline from "node:readline/promises";
 import { seal, type PublishBody, type TakedownBody } from "./events.ts";
 
 const HELP = `sigcurl: a verified replacement for curl | sh
@@ -90,6 +90,7 @@ Publisher:
                                          withdraw one release, for good
 
 Log node:
+${NODE_HELP.replace(/^  node/gm, "  sigcurl node")}
   sigcurl node --dir <dir> --port <p> [--host 127.0.0.1] [--peer <url>=<pubkey>]... [--gossip-ms 10000]
              [--allow-private-targets 1]   (witcurl may witness private addresses: tests only)
              [--pow-bits 20] [--refresh-pow-bits 16] [--watch-pow-bits 20] [--max-watched 2000] [--max-blob-mb 16] [--disk-quota-gb 10] [--publisher-quota-mb 512]
@@ -110,7 +111,7 @@ Environment: SIGCURL_HOME (default ~/.config/sigcurl).`;
 
 type Args = { pos: string[]; flags: Map<string, string[]>; rest: string[] };
 
-const BOOL_FLAGS = new Set(["net-none", "net-raw", "net-signed", "no-rewrite", "write", "check", "latest"]);
+const BOOL_FLAGS = new Set(["net-none", "net-raw", "net-signed", "no-rewrite", "write", "check", "latest", "no-web", "dry-run", "yes", "purge"]);
 // old flag names, still taken: --net could be read as on, off or isolated
 const RENAMED: Record<string, string> = { net: "net-raw" };
 
@@ -383,6 +384,7 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "node": {
+      if (["install", "status", "uninstall"].includes(a.pos[1] ?? "")) return nodeCli(a.pos[1], (k) => flag(a, k), (k) => a.flags.get(k), home.config().logs, atTty() ? ttyAsk : undefined);
       const peers: Peer[] = (a.flags.get("peer") ?? []).map((p) => {
         const i = p.lastIndexOf("=");
         return { url: p.slice(0, i).replace(/\/$/, ""), key: p.slice(i + 1) };
@@ -456,20 +458,6 @@ if (isMain(import.meta.url)) {
       process.exit(2);
     },
   );
-}
-
-// a yes/no at the terminal itself, not stdin: the script may be reading that
-async function ttyAsk(question: string): Promise<boolean> {
-  const input = fs.createReadStream("/dev/tty");
-  const rl = readline.createInterface({ input, output: process.stderr });
-  try {
-    return /^y(es)?$/i.test((await rl.question(`sigcurl: ${question} [y/N] `)).trim());
-  } catch {
-    return false;
-  } finally {
-    rl.close();
-    input.destroy();
-  }
 }
 
 // what the script asked for with --net-signed: listed and saved

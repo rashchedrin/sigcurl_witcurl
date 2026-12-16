@@ -1,4 +1,4 @@
-// The witnessed network of `witcurl run --net`. An installer rarely stops at
+// The witnessed network of `witcurl run` (--witnessed-net, the default). An installer rarely stops at
 // itself: it downloads an archive, a binary, another script, which may
 // download more. Each of those downloads would be one server's word again.
 // So the sandbox gets no network at all, only this proxy, and the proxy

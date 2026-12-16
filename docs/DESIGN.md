@@ -119,14 +119,17 @@ A quick tour, on one machine:
   outside the sandbox; both print a warning when their output goes to a pipe.)
   By default it gets:
   - fresh namespaces;
-  - no network;
+  - no network of its own (`witcurl run`: only the witnessed network, see
+    below; `sigcurl run`: none);
   - a read-only `/usr`;
   - no home directory;
   - an empty `/tmp`;
   - a clean environment;
   - one writable `/work`.
 
-  Use `--net`, `--rw <dir>` and `--ro <dir>` to grant more.
+  Use `--raw-net` (the host's network as it is), `--rw <dir>` and
+  `--ro <dir>` to grant more; `witcurl run --no-net` takes the witnessed
+  network away too.
 
 ## What is proven, what is tested
 
@@ -433,7 +436,7 @@ so is a version you have a copy of in `$SIGCURL_HOME/evidence/`. `--domain`
 and `--ip` list every URL at a site or an address, `--since` narrows it,
 `--raw` prints every witness, `--json` is for scripts.
 
-## Everything an installer downloads, witnessed (`run --net`)
+## Everything an installer downloads, witnessed (`run`, by default)
 
 An installer is rarely the whole install. It works out the OS and
 architecture, downloads an archive or a binary from a release host or CDN,
@@ -442,7 +445,9 @@ server's word again, and the most important code arrives there, not in the
 script. Rewriting `curl | sh` catches only one shape of it (and not
 `curl -o x && sh x`, nor a binary that fetches its own plugins).
 
-`witcurl run --net URL` therefore gives the script **no network of its own**.
+`witcurl run URL` therefore gives the script **no network of its own**, only
+the witnessed network (`--witnessed-net`, the default; `--no-net` for none,
+`--raw-net` for the host's network as it is).
 The sandbox keeps its empty network namespace; its only way out is a relay on
 loopback (`127.0.0.1:3128`, run by Node inside the sandbox) to a unix socket
 of a proxy in witcurl, and `http_proxy`/`https_proxy` point there. A program
@@ -578,10 +583,11 @@ Each nested witcurl rewrites what it hands out too, so this applies at every
 level, with no depth limit. Only loops are refused: a script whose hash
 is already running above it. `--no-rewrite` turns it off.
 
-With `run --net-direct`, the sandbox gets the host's network, a read-only
+With `run --raw-net`, the sandbox gets the host's network, a read-only
 sigcurl and a throwaway copy of your trust settings for the nested calls.
-Without a network the nested calls simply fail, so nothing runs
-unverified. With `run --net` the scripts are not rewritten: every download
+With `run --no-net` the nested calls simply fail, so nothing runs
+unverified. With the witnessed network (the default) the scripts are not
+rewritten: every download
 is witnessed by the proxy where it happens, which covers more than the
 rewrite can (see "Everything an installer downloads, witnessed").
 
@@ -626,8 +632,8 @@ Add `--write` to apply it. Downloads saved to a file and run later
   the publisher does, the publisher loses the identity. Keep root keys offline.
 - **Revocation lag.** Releases signed by a stolen key verify until the
   publisher revokes that key and the revocation reaches a log you read.
-- **Sandbox escapes.** bubblewrap shares the kernel. Granting `--net-direct`,
-  `--rw` or `--ro` widens what the script can reach; witcurl's `--net` gives
+- **Sandbox escapes.** bubblewrap shares the kernel. Granting `--raw-net`,
+  `--rw` or `--ro` widens what the script can reach; witcurl's witnessed network gives
   only witnessed downloads, but a script can still send data out in the
   requests it makes (a URL path is a message), and with `--unwitnessed allow`
   in anything it posts. Installers that need root don't fit this model.
@@ -650,5 +656,5 @@ src/witcurl.ts      witcurl client, moderators        src/witness.ts   guarded f
 src/witcurl_cli.ts  the witcurl CLI                   bin/sigcurl, bin/witcurl  wrappers to put on PATH
 src/lint.ts       ShellCheck gate                 src/rewrite.ts   nested curl | sh to witcurl
 src/moderation.ts moderators, reputation          src/limits.ts    rate limits (Bend admit)
-src/pow.ts        proof of work                   src/mitm.ts      run --net: the witnessing proxy, the run's CA
+src/pow.ts        proof of work                   src/mitm.ts      run: the witnessing proxy, the run's CA
 ```

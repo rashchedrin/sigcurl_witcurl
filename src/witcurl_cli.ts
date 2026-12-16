@@ -20,8 +20,9 @@ const HELP = `witcurl: curl | sh, witnessed by the sigcurl log network
 
   witcurl <url> | sh                     fetch; print it only once the network
                                        witnessed the same bytes (else nothing)
-  witcurl run <url> [--net] [--rw d] [-- args]   the same, run in the sandbox
-      --net              network for the script, witnessed: everything it
+  witcurl run <url> [--no-net|--raw-net] [--rw d] [-- args]   the same, run in the sandbox
+                         with the witnessed network (by default):
+      --witnessed-net    network for the script, witnessed: everything it
                          downloads, at any depth and by any program, is let
                          through only once the network witnessed the same
                          bytes (the same check as the script itself); https
@@ -34,8 +35,12 @@ const HELP = `witcurl: curl | sh, witnessed by the sigcurl log network
                          its certificate, a connection that is not HTTP):
                          refused by default; allow lets it through, recorded.
                          Bytes witnesses saw differently are never let through
-      --net-direct       the host's network as it is, nothing witnessed past
+      --no-net           no network at all (nested curl | sh still go
+                         through witcurl)
+      --raw-net          the host's network as it is, nothing witnessed past
                          the script (nested curl | sh still go through witcurl)
+      (--net and --net-direct, the old names of --witnessed-net and
+      --raw-net, still work)
   witcurl check <url>                    the report only
       --page <url>       instead of <url>: the install page; witcurl finds
                          the curl | sh line on it (and asks, if there are
@@ -85,6 +90,9 @@ wrote them. Prefer sigcurl wherever the publisher offers it.`;
 
 type Args = { pos: string[]; flags: Map<string, string[]>; rest: string[] };
 
+// old flag names, still taken: --net could be read as on, off or isolated
+const RENAMED: Record<string, string> = { net: "witnessed-net", "net-direct": "raw-net" };
+
 function parse(argv: string[]): Args {
   const a: Args = { pos: [], flags: new Map(), rest: [] };
   for (let i = 0; i < argv.length; i++) {
@@ -94,8 +102,12 @@ function parse(argv: string[]): Args {
       break;
     }
     if (x.startsWith("--")) {
-      const k = x.slice(2);
-      const v = ["net", "net-direct", "no-rewrite", "write", "no-keep", "accept-fresh", "all", "json", "raw", "deep"].includes(k) ? "1" : argv[++i];
+      let k = x.slice(2);
+      if (RENAMED[k]) {
+        console.error(`witcurl: --${k} is now --${RENAMED[k]}; the old name still works`);
+        k = RENAMED[k];
+      }
+      const v = ["witnessed-net", "no-net", "raw-net", "no-rewrite", "write", "no-keep", "accept-fresh", "all", "json", "raw", "deep"].includes(k) ? "1" : argv[++i];
       if (v === undefined) throw new Error(`${x} needs a value`);
       a.flags.set(k, [...(a.flags.get(k) ?? []), v]);
     } else a.pos.push(x);
@@ -181,9 +193,11 @@ export async function main(argv: string[]): Promise<number> {
       return lintGate(r.body, lintMode(flag(a, "lint"))) ? 0 : 1;
     }
     case "run": {
-      const net = flag(a, "net") === "1";
-      const direct = flag(a, "net-direct") === "1";
-      if (net && direct) throw new Error("--net or --net-direct, not both");
+      // the network: witnessed unless you say otherwise
+      const asked = ["witnessed-net", "no-net", "raw-net"].filter((k) => flag(a, k) === "1");
+      if (asked.length > 1) throw new Error(`${asked.map((k) => `--${k}`).join(" or ")}, not both`);
+      const net = asked.length === 0 || asked[0] === "witnessed-net";
+      const direct = asked[0] === "raw-net";
       const unw = flag(a, "unwitnessed") ?? "refuse";
       if (unw !== "refuse" && unw !== "allow") throw new Error("--unwitnessed refuse|allow");
       const r = await witnessed(home, a, a.pos[1]);

@@ -1,4 +1,4 @@
-// The witnessed network of `witcurl run --net`: every download an installer
+// The witnessed network of `witcurl run` (the default): every download an installer
 // makes goes through the same check as the installer itself.
 
 import { test, before, after } from "node:test";
@@ -18,6 +18,8 @@ import { LogNode } from "../src/node.ts";
 import { guardedGet, MAX_DOWNLOAD, MAX_SCRIPT, WitnessDesk } from "../src/witness.ts";
 import { leafCert, makeCa, WitnessProxy, type ProxyOpts } from "../src/mitm.ts";
 import { bwrapArgs, runWitnessed } from "../src/sandbox.ts";
+import { main } from "../src/witcurl_cli.ts";
+import { main as sigcurl } from "../src/cli.ts";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "witcurl-proxy-"));
 const servers: http.Server[] = [];
@@ -231,7 +233,7 @@ test("the sandbox with the witnessed network: no network of its own, only the re
 
 const hasBwrap = spawnSync("bwrap", ["--ro-bind", "/", "/", "true"]).status === 0;
 
-test("run --net: a script and what it downloads, all through the witnesses", { skip: !hasBwrap && "needs bubblewrap" }, async () => {
+test("run --witnessed-net: a script and what it downloads, all through the witnesses", { skip: !hasBwrap && "needs bubblewrap" }, async () => {
   const h = home();
   const p = new WitnessProxy({ unwitnessed: "refuse", mapUrl, witness: (u) => witcurl(h, u, { max: MAX_DOWNLOAD, keepMax: MAX_SCRIPT }) });
   const out = path.join(fs.mkdtempSync(path.join(tmp, "out-")));
@@ -249,4 +251,50 @@ if curl -fsS --noproxy '*' https://example.com/ -o /dev/null; then echo direct >
   assert.ok(!fs.existsSync(path.join(out, "bad.txt")), "the targeted download was kept from the script");
   assert.ok(!fs.existsSync(path.join(out, "direct.txt")), "there is no way around the proxy");
   assert.deepEqual(p.log.map((c) => c.result), ["witnessed", "witnessed", "refused"]);
+});
+
+test("witcurl run: the witnessed network by default; --no-net none; old names still work, with a warning", { skip: !hasBwrap && "needs bubblewrap" }, async () => {
+  const out = fs.mkdtempSync(path.join(tmp, "envout-"));
+  const srv = http.createServer((_, res) => res.end(`#!/bin/sh\necho "\${https_proxy:-none}" > ${out}/net.txt\n`));
+  servers.push(srv);
+  await new Promise<void>((ok) => srv.listen(0, "127.0.0.1", () => ok()));
+  const url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}/env.sh`;
+  const prev = process.env.SIGCURL_HOME;
+  process.env.SIGCURL_HOME = home().dir;
+  const said: string[] = [];
+  const err = console.error;
+  console.error = (...x: unknown[]) => void said.push(x.join(" "));
+  const net = async (...flags: string[]) => {
+    fs.rmSync(path.join(out, "net.txt"), { force: true });
+    const code = await main(["run", url, ...flags, "--rw", out]);
+    return { code, seen: fs.readFileSync(path.join(out, "net.txt"), "utf8").trim() };
+  };
+  try {
+    assert.deepEqual(await net(), { code: 0, seen: "http://127.0.0.1:3128" });
+    assert.deepEqual(await net("--no-net"), { code: 0, seen: "none" });
+    said.length = 0;
+    assert.deepEqual(await net("--net"), { code: 0, seen: "http://127.0.0.1:3128" });
+    assert.ok(said.some((l) => /--net is now --witnessed-net/.test(l)), said.join("\n"));
+    await assert.rejects(main(["run", url, "--no-net", "--raw-net"]), /--no-net or --raw-net, not both/);
+  } finally {
+    console.error = err;
+    if (prev === undefined) delete process.env.SIGCURL_HOME;
+    else process.env.SIGCURL_HOME = prev;
+  }
+});
+
+test("sigcurl run: --net is the old name of --raw-net, and says so", async () => {
+  const prev = process.env.SIGCURL_HOME;
+  process.env.SIGCURL_HOME = home().dir;
+  const said: string[] = [];
+  const err = console.error;
+  console.error = (...x: unknown[]) => void said.push(x.join(" "));
+  try {
+    await sigcurl(["run", "no-such-package", "--net"]).catch(() => 1);
+    assert.ok(said.some((l) => /--net is now --raw-net/.test(l)), said.join("\n"));
+  } finally {
+    console.error = err;
+    if (prev === undefined) delete process.env.SIGCURL_HOME;
+    else process.env.SIGCURL_HOME = prev;
+  }
 });

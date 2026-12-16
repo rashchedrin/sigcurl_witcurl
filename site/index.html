@@ -51,7 +51,7 @@ witcurl alarms --domain tailscale.com          <span class="c"># has anything be
   <div class="grid3">
     <div><h3>It compares <em>your</em> bytes</h3><p>A web page can't download another site's script, and a server can tell your terminal from a browser. witcurl fetches the script itself, the way <code>curl</code> does, and runs it only if every node got exactly those bytes.</p></div>
     <div><h3>It never trusts one party</h3><p>Node keys are pinned on your machine. witcurl needs no website, CA or GitHub: it asks all nodes, checks every proof, and refuses if they disagree.</p></div>
-    <div><h3>It waits out quick swaps and sandboxes</h3><p>A new version must stay unchanged for an hour before it runs. <code>witcurl run</code> runs the script with no network, no home directory and a read-only system, and rewrites nested <code>curl | sh</code> to witcurl too.</p></div>
+    <div><h3>It waits out quick swaps and sandboxes</h3><p>A new version must stay unchanged for an hour before it runs. <code>witcurl run</code> runs the script with no home directory and a read-only system, and with no network of its own: everything it downloads, at any depth, is handed over only once the witnesses got the same bytes.</p></div>
   </div>
 </section>
 

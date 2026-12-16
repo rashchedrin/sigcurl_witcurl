@@ -33,7 +33,8 @@ Client:
   sigcurl cat <name>[@<v>]                 verify, then print the bytes (for | sh)
   sigcurl <name>[@<v>]                     the same as cat: sigcurl service/file | sh
   sigcurl run <name>[@<v>] [opts] [-- args] verify, then run in a bwrap sandbox
-      --net            give the script the network
+      --raw-net        give the script the host's network, as it is
+                       (--net, the old name, still works)
       --rw <dir>       bind <dir> read-write (repeatable)
       --ro <dir>       bind <dir> read-only (repeatable)
   sigcurl lock <name>[@<v>]                verify, then pin it in ./sigcurl.lock
@@ -77,7 +78,9 @@ Environment: SIGCURL_HOME (default ~/.config/sigcurl).`;
 
 type Args = { pos: string[]; flags: Map<string, string[]>; rest: string[] };
 
-const BOOL_FLAGS = new Set(["net", "no-rewrite"]);
+const BOOL_FLAGS = new Set(["raw-net", "no-rewrite"]);
+// old flag names, still taken: --net could be read as on, off or isolated
+const RENAMED: Record<string, string> = { net: "raw-net" };
 
 function parse(argv: string[]): Args {
   const a: Args = { pos: [], flags: new Map(), rest: [] };
@@ -88,7 +91,11 @@ function parse(argv: string[]): Args {
       break;
     }
     if (x.startsWith("--") || x === "-o") {
-      const k = x === "-o" ? "out" : x.slice(2);
+      let k = x === "-o" ? "out" : x.slice(2);
+      if (RENAMED[k]) {
+        console.error(`sigcurl: --${k} is now --${RENAMED[k]}; the old name still works`);
+        k = RENAMED[k];
+      }
       const v = BOOL_FLAGS.has(k) ? "1" : argv[++i];
       if (v === undefined) throw new Error(`${x} needs a value`);
       a.flags.set(k, [...(a.flags.get(k) ?? []), v]);
@@ -229,7 +236,7 @@ export async function main(argv: string[]): Promise<number> {
       const r = await verified(home, a);
       const body = r.verdict.run ? prepare(r.blob!, flag(a, "no-rewrite") !== "1") : null;
       if (!body || !lintGate(body, lintMode(flag(a, "lint")))) return 1;
-      return runSandboxed(body, a.rest, { net: flag(a, "net") === "1", rw: a.flags.get("rw"), ro: a.flags.get("ro"), home: home.dir });
+      return runSandboxed(body, a.rest, { net: flag(a, "raw-net") === "1", rw: a.flags.get("rw"), ro: a.flags.get("ro"), home: home.dir });
     }
     case "keygen": {
       const out = a.pos[1];

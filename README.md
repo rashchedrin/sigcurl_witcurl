@@ -24,7 +24,11 @@ not one other byte from the internet reaches it
 still works and makes the same checks, but then your shell runs the script
 with your full permissions, outside the sandbox.
 
-Whatever the install page says, it maps onto one `run`:
+Or let witcurl read the page's line itself: `witcurl --parse`, paste the
+command, Ctrl-D (no quoting to get right), or `witcurl --parse "curl … | sh"`.
+It runs the `witcurl run` the line maps to and refuses anything it does not
+fully understand; `--dry-run` only prints that `witcurl run` line. By hand,
+whatever the install page says maps onto one `run`:
 
 | The page says | Run |
 |---|---|

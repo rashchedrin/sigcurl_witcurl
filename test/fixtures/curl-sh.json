@@ -1,0 +1,33 @@
+{
+  "note": "Install lines as well-known projects print them on their install pages (December 2026), and the witcurl run each one maps to. expect null: refused on purpose (why says what).",
+  "lines": [
+    { "source": "https://rustup.rs", "command": "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh", "expect": "witcurl run https://sh.rustup.rs" },
+    { "source": "https://tailscale.com/download/linux", "command": "curl -fsSL https://tailscale.com/install.sh | sh", "expect": "witcurl run https://tailscale.com/install.sh" },
+    { "source": "https://github.com/nvm-sh/nvm#installing-and-updating", "command": "curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash", "expect": "witcurl run https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh --shell bash" },
+    { "source": "https://docs.deno.com/runtime/getting_started/installation/", "command": "curl -fsSL https://deno.land/install.sh | sh", "expect": "witcurl run https://deno.land/install.sh" },
+    { "source": "https://bun.sh/docs/installation", "command": "curl -fsSL https://bun.sh/install | bash -s \"bun-v1.2.21\"", "expect": "witcurl run https://bun.sh/install --shell bash -- bun-v1.2.21" },
+    { "source": "https://brew.sh", "command": "/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"", "expect": "witcurl run https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh --shell bash" },
+    { "source": "https://ohmyz.sh/#install", "command": "sh -c \"$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)\" \"\" --unattended", "expect": "witcurl run https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh -- --unattended" },
+    { "source": "https://docs.docker.com/engine/install/ubuntu/#install-using-the-convenience-script", "command": "curl -fsSL https://get.docker.com -o get-docker.sh\nsudo sh get-docker.sh", "expect": "witcurl run https://get.docker.com", "sudo": true },
+    { "source": "https://get.docker.com (the script's own header)", "command": "curl -fsSL https://get.docker.com -o get-docker.sh && sudo sh get-docker.sh", "expect": "witcurl run https://get.docker.com", "sudo": true },
+    { "source": "https://docs.k3s.io/quick-start", "command": "curl -sfL https://get.k3s.io | sh -", "expect": "witcurl run https://get.k3s.io", "sudo": false },
+    { "source": "https://starship.rs/guide/", "command": "curl -sS https://starship.rs/install.sh | sh", "expect": "witcurl run https://starship.rs/install.sh" },
+    { "source": "https://docs.astral.sh/uv/getting-started/installation/", "command": "curl -LsSf https://astral.sh/uv/install.sh | sh", "expect": "witcurl run https://astral.sh/uv/install.sh" },
+    { "source": "https://python-poetry.org/docs/#installing-with-the-official-installer", "command": "curl -sSL https://install.python-poetry.org | python3 -", "expect": "witcurl run https://install.python-poetry.org --shell python3" },
+    { "source": "https://github.com/pyenv/pyenv-installer", "command": "curl https://pyenv.run | bash", "expect": "witcurl run https://pyenv.run --shell bash" },
+    { "source": "https://docs.volta.sh/guide/getting-started", "command": "curl https://get.volta.sh | bash", "expect": "witcurl run https://get.volta.sh --shell bash" },
+    { "source": "https://fly.io/docs/flyctl/install/", "command": "curl -L https://fly.io/install.sh | sh", "expect": "witcurl run https://fly.io/install.sh" },
+    { "source": "https://github.com/ollama/ollama/blob/main/docs/linux.md", "command": "curl -fsSL https://ollama.com/install.sh | OLLAMA_VERSION=0.9.0 sh", "expect": "witcurl run https://ollama.com/install.sh --env OLLAMA_VERSION=0.9.0" },
+    { "source": "https://nixos.org/download/", "command": "$ sh <(curl --proto '=https' --tlsv1.2 -L https://nixos.org/nix/install) --daemon", "expect": "witcurl run https://nixos.org/nix/install -- --daemon" },
+    { "source": "https://sdkman.io/install", "command": "curl -s \"https://get.sdkman.io\" | bash", "expect": "witcurl run https://get.sdkman.io --shell bash" },
+    { "source": "https://github.com/rbenv/rbenv-installer", "command": "curl -fsSL https://github.com/rbenv/rbenv-installer/raw/HEAD/bin/rbenv-installer | bash", "expect": "witcurl run https://github.com/rbenv/rbenv-installer/raw/HEAD/bin/rbenv-installer --shell bash" },
+    { "source": "https://www.chezmoi.io/install/", "command": "sh -c \"$(curl -fsLS get.chezmoi.io)\"", "expect": "witcurl run https://get.chezmoi.io" },
+    { "source": "https://docs.atuin.sh/guide/installation/", "command": "curl --proto '=https' --tlsv1.2 -LsSf https://setup.atuin.sh | sh", "expect": "witcurl run https://setup.atuin.sh" },
+    { "source": "https://github.com/ajeetdsouza/zoxide#installation", "command": "curl -sSfL https://raw.githubusercontent.com/ajeetdsouza/zoxide/main/install.sh | sh", "expect": "witcurl run https://raw.githubusercontent.com/ajeetdsouza/zoxide/main/install.sh" },
+    { "source": "https://mise.jdx.dev/getting-started.html", "command": "curl https://mise.run | sh", "expect": "witcurl run https://mise.run" },
+    { "source": "https://helm.sh/docs/intro/install/#from-script", "command": "curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash", "expect": "witcurl run https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 --shell bash" },
+    { "source": "https://pnpm.io/installation#on-posix-systems", "command": "wget -qO- https://get.pnpm.io/install.sh | sh -", "expect": "witcurl run https://get.pnpm.io/install.sh" },
+    { "source": "https://github.com/nodesource/distributions#installation-instructions-deb", "command": "curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -", "expect": "witcurl run https://deb.nodesource.com/setup_22.x --shell bash", "sudo": true },
+    { "source": "https://rvm.io/rvm/install", "command": "\\curl -sSL https://get.rvm.io | bash -s stable", "expect": "witcurl run https://get.rvm.io --shell bash -- stable" }
+  ]
+}

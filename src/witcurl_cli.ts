@@ -6,6 +6,7 @@ import * as readline from "node:readline/promises";
 
 import { atTty, isMain, ttyAsk } from "./main.ts";
 import { NODE_HELP, nodeCli } from "./nodeinstall.ts";
+import { parseCommand, runArgs, shellQuote, type Parsed } from "./parse.ts";
 
 import { isHex, keyId, type KeyPair } from "./crypto.ts";
 import { Home, syncLog } from "./client.ts";
@@ -54,6 +55,15 @@ const HELP = `witcurl: curl | sh, witnessed by the sigcurl log network
       sandbox; witcurl check URL tells you whether its bytes can be trusted.
       --allow-http       a plain http:// URL (refused by default, as with
                          curl --proto =https)
+  witcurl --parse ["<command>"] [--dry-run] [run options]
+                                       the install page's command, as it is
+                                       (curl … | sh, sh -c "$(curl …)", bash <(…),
+                                       curl -o f && sh f, with -s -- args, K=V,
+                                       sudo), run as the witcurl run it maps to;
+                                       anything it does not fully understand is
+                                       refused. No command: read it from stdin
+                                       (paste, then Ctrl-D), so no quoting.
+                                       --dry-run prints the witcurl run line
   witcurl check <url>                    the report only
       --page <url>       instead of <url>: the install page; witcurl finds
                          the curl | sh line on it (and asks, if there are
@@ -194,7 +204,38 @@ async function witnessed(home: Home, a: Args, url: string | undefined): Promise<
   return r;
 }
 
+// witcurl --parse ["<command from an install page>"]: without one, from stdin
+async function parseAndRun(argv: string[], at: number): Promise<number> {
+  const given = argv[at + 1] !== undefined && !argv[at + 1].startsWith("--") ? argv[at + 1] : undefined;
+  const rest = [...argv.slice(0, at), ...argv.slice(at + (given === undefined ? 1 : 2))];
+  if (given === undefined && process.stdin.isTTY) console.error("witcurl: paste the install command, then press Ctrl-D");
+  const text = given ?? fs.readFileSync(0, "utf8");
+  let p: Parsed;
+  try {
+    p = parseCommand(text);
+  } catch (err) {
+    throw new Error(`could not parse the command, so nothing runs: ${(err as Error).message}`);
+  }
+  const a = parse(rest);
+  const run = runArgs(p);
+  const extra = rest.filter((x) => !["--dry-run", "--yes"].includes(x));
+  const dashes = run.indexOf("--");
+  const full = dashes < 0 ? [...run, ...extra] : [...run.slice(0, dashes), ...extra, ...run.slice(dashes)];
+  for (const n of p.notes) console.error(`witcurl: note: ${n}`);
+  console.error(`witcurl: the same, in the sandbox: witcurl ${shellQuote(full)}`);
+  if (flag(a, "dry-run") === "1") {
+    console.log(`witcurl ${shellQuote(full)}`);
+    return 0;
+  }
+  if (p.sudo && flag(a, "yes") !== "1" && !(atTty() && (await ttyAsk("The page runs it as root; witcurl runs it as you. Go on?")))) {
+    console.error("witcurl: not run (--yes to run it as you anyway)");
+    return 1;
+  }
+  return main(full);
+}
+
 export async function main(argv: string[]): Promise<number> {
+  if (argv.includes("--parse")) return parseAndRun(argv, argv.indexOf("--parse"));
   const a = parse(argv);
   const home = new Home();
   const cmd = a.pos[0];

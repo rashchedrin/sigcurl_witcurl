@@ -33,7 +33,8 @@ Client:
   sigcurl cat <name>[@<v>]                 verify, then print the bytes (for | sh)
   sigcurl <name>[@<v>]                     the same as cat: sigcurl service/file | sh
   sigcurl run <name>[@<v>] [opts] [-- args] verify, then run in a bwrap sandbox
-      --raw-net        give the script the host's network, as it is
+      --net-none       no network (the default)
+      --net-raw        give the script the host's network, as it is
                        (--net, the old name, still works)
       --rw <dir>       bind <dir> read-write (repeatable)
       --ro <dir>       bind <dir> read-only (repeatable)
@@ -78,9 +79,9 @@ Environment: SIGCURL_HOME (default ~/.config/sigcurl).`;
 
 type Args = { pos: string[]; flags: Map<string, string[]>; rest: string[] };
 
-const BOOL_FLAGS = new Set(["raw-net", "no-rewrite"]);
+const BOOL_FLAGS = new Set(["net-none", "net-raw", "no-rewrite"]);
 // old flag names, still taken: --net could be read as on, off or isolated
-const RENAMED: Record<string, string> = { net: "raw-net" };
+const RENAMED: Record<string, string> = { net: "net-raw" };
 
 function parse(argv: string[]): Args {
   const a: Args = { pos: [], flags: new Map(), rest: [] };
@@ -233,10 +234,11 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "run": {
+      if (flag(a, "net-none") === "1" && flag(a, "net-raw") === "1") throw new Error("--net-none or --net-raw, not both");
       const r = await verified(home, a);
       const body = r.verdict.run ? prepare(r.blob!, flag(a, "no-rewrite") !== "1") : null;
       if (!body || !lintGate(body, lintMode(flag(a, "lint")))) return 1;
-      return runSandboxed(body, a.rest, { net: flag(a, "raw-net") === "1", rw: a.flags.get("rw"), ro: a.flags.get("ro"), home: home.dir });
+      return runSandboxed(body, a.rest, { net: flag(a, "net-raw") === "1", rw: a.flags.get("rw"), ro: a.flags.get("ro"), home: home.dir });
     }
     case "keygen": {
       const out = a.pos[1];

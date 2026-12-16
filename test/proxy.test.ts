@@ -233,7 +233,7 @@ test("the sandbox with the witnessed network: no network of its own, only the re
 
 const hasBwrap = spawnSync("bwrap", ["--ro-bind", "/", "/", "true"]).status === 0;
 
-test("run --witnessed-net: a script and what it downloads, all through the witnesses", { skip: !hasBwrap && "needs bubblewrap" }, async () => {
+test("run --net-witnessed: a script and what it downloads, all through the witnesses", { skip: !hasBwrap && "needs bubblewrap" }, async () => {
   const h = home();
   const p = new WitnessProxy({ unwitnessed: "refuse", mapUrl, witness: (u) => witcurl(h, u, { max: MAX_DOWNLOAD, keepMax: MAX_SCRIPT }) });
   const out = path.join(fs.mkdtempSync(path.join(tmp, "out-")));
@@ -253,7 +253,7 @@ if curl -fsS --noproxy '*' https://example.com/ -o /dev/null; then echo direct >
   assert.deepEqual(p.log.map((c) => c.result), ["witnessed", "witnessed", "refused"]);
 });
 
-test("witcurl run: the witnessed network by default; --no-net none; old names still work, with a warning", { skip: !hasBwrap && "needs bubblewrap" }, async () => {
+test("witcurl run: the witnessed network by default; --net-none none; old names still work, with a warning", { skip: !hasBwrap && "needs bubblewrap" }, async () => {
   const out = fs.mkdtempSync(path.join(tmp, "envout-"));
   const srv = http.createServer((_, res) => res.end(`#!/bin/sh\necho "\${https_proxy:-none}" > ${out}/net.txt\n`));
   servers.push(srv);
@@ -271,11 +271,11 @@ test("witcurl run: the witnessed network by default; --no-net none; old names st
   };
   try {
     assert.deepEqual(await net(), { code: 0, seen: "http://127.0.0.1:3128" });
-    assert.deepEqual(await net("--no-net"), { code: 0, seen: "none" });
+    assert.deepEqual(await net("--net-none"), { code: 0, seen: "none" });
     said.length = 0;
     assert.deepEqual(await net("--net"), { code: 0, seen: "http://127.0.0.1:3128" });
-    assert.ok(said.some((l) => /--net is now --witnessed-net/.test(l)), said.join("\n"));
-    await assert.rejects(main(["run", url, "--no-net", "--raw-net"]), /--no-net or --raw-net, not both/);
+    assert.ok(said.some((l) => /--net is now --net-witnessed/.test(l)), said.join("\n"));
+    await assert.rejects(main(["run", url, "--net-none", "--net-raw"]), /--net-none or --net-raw, not both/);
   } finally {
     console.error = err;
     if (prev === undefined) delete process.env.SIGCURL_HOME;
@@ -283,7 +283,7 @@ test("witcurl run: the witnessed network by default; --no-net none; old names st
   }
 });
 
-test("sigcurl run: --net is the old name of --raw-net, and says so", async () => {
+test("sigcurl run: --net is the old name of --net-raw, and says so", async () => {
   const prev = process.env.SIGCURL_HOME;
   process.env.SIGCURL_HOME = home().dir;
   const said: string[] = [];
@@ -291,7 +291,7 @@ test("sigcurl run: --net is the old name of --raw-net, and says so", async () =>
   console.error = (...x: unknown[]) => void said.push(x.join(" "));
   try {
     await sigcurl(["run", "no-such-package", "--net"]).catch(() => 1);
-    assert.ok(said.some((l) => /--net is now --raw-net/.test(l)), said.join("\n"));
+    assert.ok(said.some((l) => /--net is now --net-raw/.test(l)), said.join("\n"));
   } finally {
     console.error = err;
     if (prev === undefined) delete process.env.SIGCURL_HOME;

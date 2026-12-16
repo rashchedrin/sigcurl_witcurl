@@ -31,7 +31,9 @@ artifact: the **release tarball** that CI makes for each `v*` tag.
 A tool against `curl | sh` must not be installed by `curl | sh`, nor from
 an artifact nobody can check.
 - **Releases** (`.github/workflows/release.yml`): CI builds the tarball, the
-  `.deb` and `SHA256SUMS` from the tagged commit. It signs a Sigstore
+  `.deb`, the `.rpm` and `SHA256SUMS` from the tagged commit, as a draft
+  release. The maintainer signs every file offline with the release OpenPGP
+  key (below) and only then publishes it. It signs a Sigstore
   build-provenance attestation, which anyone can check with
   `gh attestation verify <file> --repo rashchedrin/sigcurl_witcurl`. The
   tarball is reproducible: sorted entries, fixed owner, mtime from the
@@ -43,11 +45,40 @@ an artifact nobody can check.
   - the Snap Store signs snaps;
   - Homebrew, AUR and Nix pin the tarball by sha256.
 
+## Signing a release (offline, by the maintainer)
+
+The release key never goes to CI or GitHub. Its fingerprint is printed on
+the website's install section and in `packaging/aur/PKGBUILD`
+(`validpgpkeys`); until the key exists both say `FINGERPRINT-PENDING`.
+
+1. Tag and push: `git tag v0.1.0 && git push origin v0.1.0`. CI makes the
+   draft release.
+2. On the machine with the key, fetch it and check it is what this commit
+   builds (the tarball is reproducible: `make dist-tarball` gives the same
+   bytes):
+   ```bash
+   gh release download v0.1.0 --repo rashchedrin/sigcurl_witcurl --dir rel && cd rel
+   sha256sum -c SHA256SUMS
+   ```
+3. Sign every file, detached and armored:
+   ```bash
+   for f in SHA256SUMS sigcurl-*.tar.gz sigcurl_*_all.deb sigcurl-*.noarch.rpm; do gpg --local-user <FINGERPRINT> --armor --detach-sign "$f"; done
+   ```
+4. Upload the signatures and publish:
+   ```bash
+   gh release upload v0.1.0 *.asc --repo rashchedrin/sigcurl_witcurl
+   gh release edit v0.1.0 --draft=false --repo rashchedrin/sigcurl_witcurl
+   ```
+5. The first time: publish the public key at `site/sigcurl-release-key.asc`
+   (`gpg --armor --export <FINGERPRINT>`), put its fingerprint in
+   `site/index.html` and `packaging/aur/PKGBUILD` in place of
+   `FINGERPRINT-PENDING`, and upload it to keys.openpgp.org.
+
 ## Channels
 
 | Channel | In the repo now | Needs your account | Notes |
 |---|---|---|---|
-| GitHub Releases (`.deb`, tarball) | `release.yml`, `tools/build-deb.sh` | none: push a `v0.1.0` tag | the first channel; `sudo apt install ./sigcurl_0.1.0_all.deb` |
+| GitHub Releases (`.deb`, `.rpm`, tarball, each with `.asc`) | `release.yml`, `tools/build-deb.sh`, `tools/build-rpm.sh` | none: push a `v0.1.0` tag, then sign (above) | the first channel; `sudo apt install ./sigcurl_0.1.0_all.deb`, `sudo dnf install ./sigcurl-0.1.0-1.noarch.rpm` |
 | Ubuntu PPA (`apt install`) | `debian/` | Launchpad account, GPG key | `debuild -S` then `dput ppa:<you>/sigcurl`; Launchpad builds and signs |
 | Own apt repository | — | a domain or GitHub Pages, a GPG key | `reprepro` or `aptly` on the release `.deb`; users add the key with `signed-by=` |
 | Debian / Ubuntu archive | `debian/` | a Debian sponsor (ITP bug) | slow; needs a license and a real maintainer |

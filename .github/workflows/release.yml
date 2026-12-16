@@ -1,6 +1,8 @@
-# On a v* tag: the release tarball (with prebuilt dist/), the .deb, their
-# SHA256SUMS, and a signed build-provenance attestation (Sigstore), so a
-# user or packager can check every byte came from this repository's CI.
+# On a v* tag: the release tarball (with prebuilt dist/), the .deb, the
+# .rpm, their SHA256SUMS, and a build-provenance attestation (Sigstore), as
+# a DRAFT release. The maintainer then signs each file offline with the
+# release OpenPGP key and uploads the .asc files (docs/PACKAGING.md); only
+# then is the release published. CI never holds that key.
 name: release
 on:
   push:
@@ -19,16 +21,18 @@ jobs:
         with:
           node-version: 24
       - run: test "v$(cat VERSION)" = "$GITHUB_REF_NAME"
-      - run: make dist-tarball && tools/build-deb.sh
-      - run: sha256sum sigcurl-*.tar.gz sigcurl_*_all.deb > SHA256SUMS
+      - run: sudo apt-get update -q && sudo apt-get install -y -q rpm
+      - run: make dist-tarball && tools/build-deb.sh && tools/build-rpm.sh
+      - run: sha256sum sigcurl-*.tar.gz sigcurl_*_all.deb sigcurl-*.noarch.rpm > SHA256SUMS
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             sigcurl-*.tar.gz
             sigcurl_*_all.deb
+            sigcurl-*.noarch.rpm
       - run: |
-          gh release create "$GITHUB_REF_NAME" sigcurl-*.tar.gz sigcurl_*_all.deb SHA256SUMS \
-            --title "$GITHUB_REF_NAME" \
-            --notes "To verify: sha256sum -c SHA256SUMS, then gh attestation verify FILE --repo $GITHUB_REPOSITORY"
+          gh release create "$GITHUB_REF_NAME" sigcurl-*.tar.gz sigcurl_*_all.deb sigcurl-*.noarch.rpm SHA256SUMS \
+            --draft --title "$GITHUB_REF_NAME" \
+            --notes "Each file has a .asc OpenPGP signature by the release key (fingerprint on the website). To verify: gpg --verify FILE.asc FILE; or gpg --verify SHA256SUMS.asc SHA256SUMS, then sha256sum -c SHA256SUMS. Build provenance: gh attestation verify FILE --repo $GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}

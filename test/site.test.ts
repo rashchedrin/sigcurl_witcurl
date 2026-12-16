@@ -69,3 +69,20 @@ test("the page's URL rules are the node's", async () => {
   }
   assert.equal(V.normUrl("https://sh.rustup.rs"), "https://sh.rustup.rs/");
 });
+
+test("the install section: a panel for every system, signed packages first, no made-up key", () => {
+  const html = fs.readFileSync(new URL("../site/index.html", import.meta.url), "utf8");
+  const tabs = [...html.matchAll(/data-os="([a-z]+)"/g)].map((m) => m[1]);
+  const panels = [...html.matchAll(/data-os-panel="([a-z]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(panels, tabs);
+  assert.ok(tabs.length >= 6 && tabs.at(-1) === "src", "building from source comes last");
+  // every package download is checked with gpg before it is installed
+  for (const os of ["deb", "rpm", "tar"]) {
+    const panel = html.split(`data-os-panel="${os}"`)[1].split("</div>")[0];
+    assert.ok(panel.indexOf("gpg --verify") > 0 && panel.indexOf("gpg --verify") < panel.search(/apt install|dnf install|make install/), os);
+  }
+  // until the release key exists, the page says so instead of showing a fingerprint
+  assert.ok(!/[0-9A-F]{40}/.test(html.replace(/\s/g, "")), "no fingerprint before the key exists");
+  assert.match(html, /FINGERPRINT-PENDING/);
+  assert.match(html, /Not released yet/);
+});

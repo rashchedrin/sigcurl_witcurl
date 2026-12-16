@@ -126,3 +126,9 @@ tr.current td:first-child::before { content: "● "; color: var(--accent); }
 footer { border-top: 1px solid var(--line); margin-top: 48px; padding-top: 18px; padding-bottom: 40px; color: var(--muted); font-size: 0.85rem; }
 .verdict code, .alarm a { word-break: break-all; }
 .chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* the install section's system picker */
+.os-picker { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 12px; }
+.os-picker button.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.fingerprint { font-size: 15px; letter-spacing: 0.04em; }
+.warn-note { border-left: 3px solid var(--warn); padding: 6px 12px; background: color-mix(in srgb, var(--warn) 10%, transparent); border-radius: 4px; }

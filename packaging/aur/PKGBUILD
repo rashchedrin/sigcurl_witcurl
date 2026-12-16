@@ -8,8 +8,10 @@ url="https://github.com/rashchedrin/sigcurl_witcurl"
 license=('Apache-2.0')
 depends=('nodejs>=20' 'bubblewrap' 'curl')
 optdepends=('shellcheck: lint scripts before they run')
-source=("$url/releases/download/v$pkgver/sigcurl-$pkgver.tar.gz")
-sha256sums=('FILL_FROM_RELEASE_SHA256SUMS')
+# makepkg checks the .asc against the release key below before it builds
+source=("$url/releases/download/v$pkgver/sigcurl-$pkgver.tar.gz"{,.asc})
+sha256sums=('FILL_FROM_RELEASE_SHA256SUMS' 'SKIP')
+validpgpkeys=('FINGERPRINT-PENDING') # the release key, once it exists: docs/PACKAGING.md
 
 package() {
   cd "sigcurl-$pkgver"

@@ -90,14 +90,60 @@ witcurl alarms --domain sh.rustup.rs         <span class="c"># has anything been
 
 <section id="install" class="band">
   <h2>Install</h2>
-  <p>A working prototype: Linux, Node.js 22.6+, <code>bubblewrap</code> for the sandbox, ShellCheck optional. Read the code first; there is not much of it.</p>
-  <pre>git clone https://github.com/rashchedrin/sigcurl_witcurl
+  <p class="warn-note"><strong>Not released yet.</strong> The first signed release (v0.1.0) is still to come, and so is its signing key: the fingerprint below reads <code>FINGERPRINT-PENDING</code> until then. Until it is out, build from source (the last tab).</p>
+  <p>A tool against <code>curl | sh</code> should not be installed by <code>curl | sh</code>. Download a package, check its OpenPGP signature against the release key, then install it. Linux, Node.js 22.6+, <code>bubblewrap</code> for the sandbox; ShellCheck optional.</p>
+  <p><strong>1. The release key</strong>, once. Its fingerprint must read exactly:</p>
+  <pre class="fingerprint">FINGERPRINT-PENDING</pre>
+  <pre>curl -fsSLO https://rashchedrin.github.io/sigcurl_witcurl/sigcurl-release-key.asc
+gpg --import sigcurl-release-key.asc
+gpg --fingerprint FINGERPRINT-PENDING     # compare with the line above, character by character
+# or the same key from a keyserver: gpg --keyserver keys.openpgp.org --recv-keys FINGERPRINT-PENDING</pre>
+  <p><strong>2. Your system:</strong></p>
+  <div class="os-picker" role="tablist">
+    <button role="tab" data-os="deb" class="on">Debian / Ubuntu</button>
+    <button role="tab" data-os="rpm">Fedora / RHEL / openSUSE</button>
+    <button role="tab" data-os="arch">Arch (AUR)</button>
+    <button role="tab" data-os="brew">Homebrew</button>
+    <button role="tab" data-os="nix">Nix</button>
+    <button role="tab" data-os="tar">Any Linux (tarball, Alpine)</button>
+    <button role="tab" data-os="src">From source</button>
+  </div>
+  <div data-os-panel="deb"><pre>V=0.1.0; R=https://github.com/rashchedrin/sigcurl_witcurl/releases/download/v$V
+curl -fLO $R/sigcurl_${V}_all.deb -fLO $R/sigcurl_${V}_all.deb.asc
+gpg --verify sigcurl_${V}_all.deb.asc sigcurl_${V}_all.deb   # must say: Good signature, with the fingerprint above
+sudo apt install ./sigcurl_${V}_all.deb</pre></div>
+  <div data-os-panel="rpm" hidden><pre>V=0.1.0; R=https://github.com/rashchedrin/sigcurl_witcurl/releases/download/v$V
+curl -fLO $R/sigcurl-${V}-1.noarch.rpm -fLO $R/sigcurl-${V}-1.noarch.rpm.asc
+gpg --verify sigcurl-${V}-1.noarch.rpm.asc sigcurl-${V}-1.noarch.rpm   # Good signature, the fingerprint above
+sudo dnf install ./sigcurl-${V}-1.noarch.rpm                          # openSUSE: sudo zypper install ./sigcurl-…rpm</pre></div>
+  <div data-os-panel="arch" hidden><pre>git clone https://aur.archlinux.org/sigcurl.git && cd sigcurl
+less PKGBUILD        # validpgpkeys must be the fingerprint above
+makepkg -si          # makepkg checks the tarball's .asc against that key before building</pre></div>
+  <div data-os-panel="brew" hidden><pre>V=0.1.0; R=https://github.com/rashchedrin/sigcurl_witcurl/releases/download/v$V
+curl -fLO $R/SHA256SUMS -fLO $R/SHA256SUMS.asc
+gpg --verify SHA256SUMS.asc SHA256SUMS                  # Good signature, the fingerprint above
+brew tap rashchedrin/sigcurl
+brew cat sigcurl | grep sha256; grep tar.gz SHA256SUMS   # the formula must pin the same sha256
+brew install sigcurl</pre></div>
+  <div data-os-panel="nix" hidden><pre>V=0.1.0; R=https://github.com/rashchedrin/sigcurl_witcurl/releases/download/v$V
+curl -fLO $R/SHA256SUMS -fLO $R/SHA256SUMS.asc
+gpg --verify SHA256SUMS.asc SHA256SUMS      # Good signature, the fingerprint above
+git clone https://github.com/rashchedrin/sigcurl_witcurl && cd sigcurl_witcurl
+grep sha256 packaging/nix/default.nix       # must match the tarball's line in SHA256SUMS
+nix-build packaging/nix && nix-env -i ./result</pre></div>
+  <div data-os-panel="tar" hidden><pre>V=0.1.0; R=https://github.com/rashchedrin/sigcurl_witcurl/releases/download/v$V
+curl -fLO $R/sigcurl-${V}.tar.gz -fLO $R/sigcurl-${V}.tar.gz.asc
+gpg --verify sigcurl-${V}.tar.gz.asc sigcurl-${V}.tar.gz   # Good signature, the fingerprint above
+tar xzf sigcurl-${V}.tar.gz && cd sigcurl-${V}
+sudo make install PREFIX=/usr/local                       # Alpine: apk add nodejs bubblewrap curl make first</pre></div>
+  <div data-os-panel="src" hidden><pre>git clone https://github.com/rashchedrin/sigcurl_witcurl
 cd sigcurl_witcurl
 ./run.sh doctor                  # checks Node, bubblewrap, ShellCheck
 export PATH="$PWD/bin:$PATH"     # gives you sigcurl and witcurl</pre>
-  <p>Then trust the witness nodes. Each key is the node's Ed25519 key; witcurl pins it, so no CA is involved:</p>
+  <p class="muted small">Read the code first; there is not much of it.</p></div>
+  <p><strong>3. Trust the witness nodes.</strong> Each key is the node's Ed25519 key; witcurl pins it, so no CA is involved:</p>
   <pre data-node-keys></pre>
-  <p class="muted small">Run a node yourself: one free VM is enough (Google Cloud e2-micro, Oracle Always Free). See <a href="https://github.com/rashchedrin/sigcurl_witcurl/blob/master/docs/DEPLOY.md">DEPLOY.md</a>. More independent operators make the network stronger.</p>
+  <p class="muted small">Every release also carries a build-provenance attestation: <code>gh attestation verify FILE --repo rashchedrin/sigcurl_witcurl</code> shows it was built by this repository's CI from the tagged commit. Run a node yourself with <code>witcurl node install</code> on any Ubuntu or Debian machine with a public address, or one free VM (Google Cloud e2-micro, Oracle Always Free): see <a href="https://github.com/rashchedrin/sigcurl_witcurl/blob/master/docs/DEPLOY.md">DEPLOY.md</a>. More independent operators make the network stronger.</p>
 </section>
 </main>
 

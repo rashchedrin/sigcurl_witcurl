@@ -596,7 +596,24 @@ function rememberedUrls() {
 // Start
 // -----
 
+// the install section: one system's steps at a time (without JavaScript, the first)
+function osPicker() {
+  const tabs = [...document.querySelectorAll("[data-os]")];
+  const show = (os) => {
+    for (const t of tabs) {
+      t.classList.toggle("on", t.dataset.os === os);
+      t.setAttribute("aria-selected", String(t.dataset.os === os));
+    }
+    for (const p of document.querySelectorAll("[data-os-panel]")) p.hidden = p.dataset.osPanel !== os;
+  };
+  for (const t of tabs) t.addEventListener("click", () => show(t.dataset.os));
+  // a guess from the browser: Fedora and friends name themselves; else Debian/Ubuntu
+  const ua = navigator.userAgent;
+  show(/Fedora|Red Hat|SUSE/i.test(ua) ? "rpm" : /Mac OS X/.test(ua) ? "brew" : "deb");
+}
+
 async function main() {
+  osPicker();
   const conf = await (await fetch("nodes.json")).json();
   state.nodes = conf.nodes;
   state.repo = conf.repo ?? "";

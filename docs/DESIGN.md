@@ -555,7 +555,12 @@ keeps traffic private: everything that matters is signed as above.
   old one aside (`log-key.ed25519.json`) and logs one `transition` entry:
   the new key, signed by it and by the old key. That is for the record:
   clients take the new key from their config (`sigcurl log add`, the
-  website's `nodes.json`), never from an Ed25519 signature.
+  website's `nodes.json`), never from an Ed25519 signature. The config may
+  name the node's old key and when it switched (`sigcurl log add <url>
+  <new key> --old <old key> --since <time>`, `old` and `since` in
+  `nodes.json`): what the old key signed before then still counts as that
+  node's, so a version settled before the switch stays settled and the
+  history of a URL goes on.
 - From then on the node takes hybrid signatures only. Entries before the
   log's first hybrid entry keep counting: they were under the log's signed
   heads before anyone could forge one. An Ed25519 signature after it counts

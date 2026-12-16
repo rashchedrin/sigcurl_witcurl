@@ -14,7 +14,7 @@ import * as path from "node:path";
 import { sha256hex } from "./crypto.ts";
 import { nodeFetch } from "./tls.ts";
 import * as Core from "./core.ts";
-import { checkHead, getJson, quorumOf, readCapped, syncLog, type Home, type LogConf, type View } from "./client.ts";
+import { checkHead, getJson, quorumOf, readCapped, signerNode, syncLog, type Home, type LogConf, type View } from "./client.ts";
 import { normUrl, sigOk, unwitnessable, urlHash, witnessKey, witnessOrigin, type Envelope, type WitnessBody } from "./events.ts";
 import { checkUrlAnswer, type Signed, type UrlAnswer } from "./info.ts";
 import { guardedGet, MAX_PAGE, pipedUrls } from "./witness.ts";
@@ -177,7 +177,7 @@ export async function witcurl(home: Home, url: string, opts: WitcurlOpts = {}): 
 
   // updates versus swaps: what every node has seen at this URL, over time
   const settleMs = (cfg.settle_s ?? DEFAULT_SETTLE_S) * 1000;
-  const obs = history(views, url, cfg.logs.map((l) => l.key));
+  const obs = history(views, url, cfg.logs);
   const q = quorumOf(cfg);
   const obsIds = anchored(obs, own, q).map((o) => ({ hash: idOf(o.content), time: o.time }));
   // the clock at decision time: the witnesses just made count as seen
@@ -221,17 +221,19 @@ export function whyRefused(code: number, url: string, quorum: number, got: numbe
 
 export type Seen = { content: string; time: number; node: string };
 
-// every witness of url from the configured nodes, oldest first
-export function history(views: View[], url: string, nodeKeys: string[]): Seen[] {
+// every witness of url from the configured nodes, oldest first; node is the
+// node's key now, also for what it signed with an old key
+export function history(views: View[], url: string, logs: LogConf[]): Seen[] {
   const key = urlHash(url);
   const out: Seen[] = [];
   const seen = new Set<string>();
   for (const v of views) {
     for (const e of v.entries) {
       const b = e.body as WitnessBody;
-      if (b.kind !== "witness" || witnessKey(b) !== key || seen.has(e.sig) || !nodeKeys.includes(b.signer) || !sigOk(e)) continue;
+      const node = b.kind === "witness" ? signerNode(logs, b.signer, b.time) : null;
+      if (!node || witnessKey(b) !== key || seen.has(e.sig) || !sigOk(e)) continue;
       seen.add(e.sig);
-      out.push({ content: b.content, time: b.time, node: b.signer });
+      out.push({ content: b.content, time: b.time, node: node.key });
     }
   }
   return out.sort((a, b) => a.time - b.time);
@@ -299,7 +301,7 @@ export async function prove(home: Home, data: Buffer): Promise<{ content: string
       const b = e.body as WitnessBody;
       if (b.kind !== "witness" || b.content !== content || seen.has(e.sig) || !sigOk(e)) continue;
       // a witness counts when its signer is one of the configured logs
-      const node = cfg.logs.find((l) => l.key === b.signer);
+      const node = signerNode(cfg.logs, b.signer, b.time);
       if (!node) continue;
       seen.add(e.sig);
       proofs.push({ node: node.url, url: b.url ?? known[witnessKey(b)] ?? hashedUrl(b), time: b.time, content });
@@ -351,14 +353,14 @@ export async function askUrl(home: Home, l: LogConf, key: string, since: number,
 // a node that refuses to vouch for those bytes (its denylist) has none
 export function latestWitnesses(answers: UrlInfo[], logs: LogConf[]): Map<string, { e: Envelope; content: string; time: number }> {
   const out = new Map<string, { e: Envelope; content: string; time: number }>();
-  const keys = new Set(logs.map((l) => l.key));
-  const denies = (signer: string, content: string) => answers.some((a) => a.conf.key === signer && a.denied.includes(content));
+  const denies = (node: string, content: string) => answers.some((a) => a.conf.key === node && a.denied.includes(content));
   for (const a of answers) {
     for (const e of a.witnesses) {
       const b = e.body as WitnessBody;
-      if (!keys.has(b.signer) || denies(b.signer, b.content)) continue;
-      const cur = out.get(b.signer);
-      if (!cur || b.time > cur.time) out.set(b.signer, { e, content: b.content, time: b.time });
+      const node = signerNode(logs, b.signer, b.time)?.key;
+      if (!node || denies(node, b.content)) continue;
+      const cur = out.get(node);
+      if (!cur || b.time > cur.time) out.set(node, { e, content: b.content, time: b.time });
     }
   }
   return out;

@@ -15,7 +15,7 @@
 //   CHANGE       an update (info, --all)
 //   ROLLOUT      old and new mixed while settling, as CDNs do (info, --all)
 
-import { checkHead, getJson, gossip, syncLog, type Home, type LogConf, type View } from "./client.ts";
+import { checkHead, getJson, gossip, signerNode, syncLog, type Home, type LogConf, type View } from "./client.ts";
 import { normUrl, sigOk, urlHash, witnessKey, witnessOrigin, type Envelope, type TakedownBody, type VerdictBody, type WitnessBody } from "./events.ts";
 import { checkAlarmsAnswer, checkUrlsAnswer, type AlarmsAnswer, type Signed, type UrlsAnswer } from "./info.ts";
 import { filterAlarms, findAlarms, runsOf, urlAlarms, type Alarm, type AlarmFilter, type Judgement, type Run, type Seen, type Takedown } from "./insight.ts";
@@ -30,7 +30,6 @@ export type UrlHistory = { url: string; key: string; runs: Run[]; versions: numb
 // everything the configured logs hold, from verified mirrors
 async function collect(home: Home, now: number): Promise<{ ok: View[]; notes: string[]; seen: Seen[]; verdicts: Judgement[]; takedowns: Takedown[] }> {
   const cfg = home.config();
-  const keys = cfg.logs.map((l) => l.key);
   const trusted = new Set(Object.keys(moderators(home)));
   const known = knownUrls(home);
   const views: View[] = await Promise.all(cfg.logs.map((l) => syncLog(home, l, cfg.max_age_s, now)));
@@ -45,14 +44,14 @@ async function collect(home: Home, now: number): Promise<{ ok: View[]; notes: st
       if (sigs.has(e.sig) || !sigOk(e)) continue;
       sigs.add(e.sig);
       const b = e.body;
-      if (b.kind === "witness" && keys.includes(b.signer)) {
+      if (b.kind === "witness" && signerNode(cfg.logs, b.signer, b.time)) {
         const w = b as WitnessBody;
         const key = witnessKey(w);
-        seen.push({ key, origin: witnessOrigin(w), url: w.url ?? known[key] ?? hashedUrl(w), content: w.content, time: w.time, node: w.signer, ip: w.ip, size: w.size });
+        seen.push({ key, origin: witnessOrigin(w), url: w.url ?? known[key] ?? hashedUrl(w), content: w.content, time: w.time, node: signerNode(cfg.logs, w.signer, w.time)!.key, ip: w.ip, size: w.size });
       } else if (b.kind === "verdict" && (b as VerdictBody).malicious) {
         const x = b as VerdictBody;
         verdicts.push({ content: x.content, time: x.time, signer: x.signer, note: x.note, trusted: trusted.has(x.signer) });
-      } else if (b.kind === "takedown" && keys.includes(b.signer)) {
+      } else if (b.kind === "takedown" && signerNode(cfg.logs, b.signer, b.time)) {
         const x = b as TakedownBody;
         takedowns.push({ content: x.content, time: x.time, signer: x.signer, reason: x.reason });
       }
@@ -111,10 +110,10 @@ export async function deepHistory(home: Home, target: { url?: string; domain?: s
 // -----------------------
 
 // a witness envelope, as the client shows it
-function seenOf(e: Envelope, known: Record<string, string>): Seen {
+function seenOf(e: Envelope, known: Record<string, string>, logs: LogConf[]): Seen {
   const w = e.body as WitnessBody;
   const key = witnessKey(w);
-  return { key, origin: witnessOrigin(w), url: w.url ?? known[key] ?? hashedUrl(w), content: w.content, time: w.time, node: w.signer, ip: w.ip, size: w.size };
+  return { key, origin: witnessOrigin(w), url: w.url ?? known[key] ?? hashedUrl(w), content: w.content, time: w.time, node: signerNode(logs, w.signer, w.time)?.key ?? w.signer, ip: w.ip, size: w.size };
 }
 
 // a signed answer from every node, each checked; a failure is a note
@@ -176,7 +175,7 @@ export async function alarms(home: Home, f: AlarmFilter, now = Date.now()): Prom
       checked.add(tag);
       const u = await askUrl(home, conf, m.key, 0, cfg.max_age_s);
       if (!u.ok) continue;
-      const again = urlAlarms(u.witnesses.map((e) => seenOf(e, known)).sort((a, b) => a.time - b.time), (cfg.settle_s ?? 3600) * 1000, now);
+      const again = urlAlarms(u.witnesses.map((e) => seenOf(e, known, cfg.logs)).sort((a, b) => a.time - b.time), (cfg.settle_s ?? 3600) * 1000, now);
       if (!again.some((x) => x.kind === m.kind && x.hashes.join() === m.hashes.join())) notes.push(`${by} reports ${m.kind} at ${m.url}, which the witnesses it proves do not show`);
     }
   }
@@ -211,9 +210,9 @@ export async function urlHistory(home: Home, target: { url?: string; domain?: st
     const obs: Seen[] = [];
     const flags = new Map<string, string[]>();
     for (const a of answers) {
-      for (const e of a.witnesses) if (!sigs.has(e.sig) && cfg.logs.some((l) => l.key === (e.body as WitnessBody).signer)) {
+      for (const e of a.witnesses) if (!sigs.has(e.sig) && signerNode(cfg.logs, (e.body as WitnessBody).signer, (e.body as WitnessBody).time)) {
         sigs.add(e.sig);
-        obs.push(seenOf(e, known));
+        obs.push(seenOf(e, known, cfg.logs));
       }
       for (const v of a.verdicts) {
         const b = v.body as VerdictBody;

@@ -58,7 +58,10 @@ const code = (t) => h("code", {}, t);
 const hashEl = (x) => h("code", { class: "hash", title: x }, short(x, 16));
 
 const state = { nodes: [], repo: "", known: new Map(), snapshot: null, obs: new Map(), source: "" };
-const nodeName = (key) => state.nodes.find((n) => n.key === key)?.name ?? short(key, 16);
+const nodeName = (key) => state.nodes.find((n) => n.key === key || n.old?.includes(key))?.name ?? short(key, 16);
+// the node that signed: by its key, or by its old key for what it signed
+// before its switch (nodes.json: old, since); as src/client.ts signerNode
+const nodeKeyOf = (signer, time) => state.nodes.find((n) => n.key === signer || (n.old?.includes(signer) && n.since !== undefined && time < n.since))?.key ?? signer;
 
 // Reaching nodes
 // --------------
@@ -245,7 +248,7 @@ function renderRecent() {
       const key = b.url_hash ?? "";
       const r = rows.get(key) ?? { key, origin: b.origin ?? (b.url ? new URL(b.url).origin : "?"), url: b.url, versions: new Set(), nodes: new Set(), last: 0, current: "", n: 0 };
       r.versions.add(b.content);
-      r.nodes.add(b.signer);
+      r.nodes.add(nodeKeyOf(b.signer, b.time));
       r.n++;
       if (b.time > r.last) {
         r.last = b.time;
@@ -353,12 +356,12 @@ function summarize(results) {
     const v = versions.get(w.content) ?? { content: w.content, first: w.time, last: w.time, n: 0, nodes: new Set(), ips: new Set(), size: w.size };
     v.last = w.time;
     v.n++;
-    v.nodes.add(w.signer);
+    v.nodes.add(nodeKeyOf(w.signer, w.time));
     if (w.ip) v.ips.add(w.ip);
     versions.set(w.content, v);
   }
   const latest = new Map(); // node -> its latest witness
-  for (const w of ws) latest.set(w.signer, w);
+  for (const w of ws) latest.set(nodeKeyOf(w.signer, w.time), w);
   const newest = ws.at(-1);
   const current = newest?.content;
   const cur = current ? versions.get(current) : null;

@@ -16,7 +16,20 @@ import { entryBytes, entryHash, legacyAllowed, replayKeys, shapeError, sigOk, st
 import * as M from "./merkle.ts";
 import { moderation, type Mark } from "./moderation.ts";
 
-export type LogConf = { url: string; key: string };
+// old: the node's keys from before its switch to a hybrid key (Ed25519), and
+// since: when it switched. What an old key signed still counts as that
+// node's, if dated before since, so a node's history survives its new key.
+export type LogConf = { url: string; key: string; old?: string[]; since?: number };
+
+// the configured node that signed this: by its key, or by an old key for
+// what it signed before its switch; null for anyone else
+export function signerNode(logs: LogConf[], signer: string, time: number): LogConf | null {
+  for (const l of logs) {
+    if (l.key === signer) return l;
+    if (l.old?.includes(signer) && l.since !== undefined && time < l.since) return l;
+  }
+  return null;
+}
 // settle_s: how long a version must be the only thing witnesses see at a
 // URL before witcurl runs it (an hour by default)
 // quorum: how many logs must agree; 0 means automatic (quorumOf)

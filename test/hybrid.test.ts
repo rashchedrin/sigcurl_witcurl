@@ -11,7 +11,7 @@ import type { Server } from "node:http";
 
 import { generateEd25519Key, generateKey, isPub, keyId, PARAMS, sign, verify } from "../src/crypto.ts";
 import { afterTransition, Home, resolve, syncLog } from "../src/client.ts";
-import { entryHash, LEGACY_ROTATE_UNTIL, seal, sigOk, type Envelope } from "../src/events.ts";
+import { entryHash, LEGACY_ROTATE_UNTIL, seal, sigOk, urlHash, type Envelope } from "../src/events.ts";
 import * as Pub from "../src/publisher.ts";
 import { LogNode } from "../src/node.ts";
 
@@ -154,4 +154,24 @@ test("the website's verifier agrees with the node: hybrid, either half forged, E
   assert.equal(await V.verify("d", { a: 1 }, sign("d", { a: 1 }, ed.priv), ed.pub), true);
   assert.equal(await V.keyId(k.pub), keyId(k.pub));
   assert.equal(await V.keyId(ed.pub), keyId(ed.pub));
+});
+
+test("a node's witnesses under its old key still count as its own, if made before its switch", async () => {
+  const { history, latestWitnesses } = await import("../src/witcurl.ts");
+  const { signerNode } = await import("../src/client.ts");
+  const old = generateEd25519Key();
+  const now = generateKey();
+  const since = 1_000_000;
+  const logs = [{ url: "https://n.example", key: now.pub, old: [old.pub], since }];
+  const url = "https://a.example/i.sh";
+  const w = (k: { pub: string; priv: string }, time: number, content = "ab".repeat(32)) =>
+    seal({ kind: "witness", origin: "https://a.example", url_hash: urlHash(url), content, size: 1, signer: k.pub, time }, k.priv);
+  const es = [w(old, since - 3_600_000), w(old, since - 10), w(now, since + 10), w(old, since + 20, "cd".repeat(32))];
+  assert.equal(signerNode(logs, old.pub, since - 1)?.key, now.pub);
+  assert.equal(signerNode(logs, old.pub, since + 1), null, "an old key signs nothing after the switch");
+  const obs = history([{ conf: logs[0], id: "x", ok: true, why: "", entries: es, leaves: [] }], url, logs);
+  // the old witnesses settle the version as before; the late old-key one is not counted
+  assert.deepEqual(obs.map((o) => [o.node === now.pub, o.time]), [[true, since - 3_600_000], [true, since - 10], [true, since + 10]]);
+  const latest = latestWitnesses([{ conf: logs[0], ok: true, why: "", witnesses: es.slice(0, 2), verdicts: [], denied: [], watched: false } as never], logs);
+  assert.deepEqual([...latest.keys()], [now.pub]);
 });

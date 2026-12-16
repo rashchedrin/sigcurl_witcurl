@@ -185,9 +185,12 @@ witness protocol goes from 3 to 4, so nodes and users move together:
    (`witcurl node status`, or `/v1/info`). The log and its history stay.
 2. Deploy again with the new keys as peers (`--peers "https://<other>=<new key>"`).
    The keys are 3.6 KB of text each; `--peer` takes them as they are.
-3. Put the new keys in `site/nodes.json` and in the default config, release,
-   and tell users: `sigcurl log add https://<ip> <new key>` (or a file
-   holding it) for each node, after updating sigcurl itself.
+3. Put the new keys in `site/nodes.json` (with `old`: the Ed25519 key, and
+   `since`: the time of the node's `transition` entry) and in the default
+   config, release, and tell users, after updating sigcurl itself, for each
+   node: `sigcurl log add https://<ip> <new key or file> --old <old key>
+   --since <time>`. Without `--old`, history from before the switch does
+   not count, and every URL settles anew for an hour.
 
 Between steps 1 and 3 old clients refuse the nodes (unknown key, protocol
 3), and gossip waits for step 2: minutes, if done in one go.

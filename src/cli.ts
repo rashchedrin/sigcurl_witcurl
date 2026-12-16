@@ -26,7 +26,10 @@ const HELP = `sigcurl: a verified replacement for curl | sh
 Versions: <name>, <name>@latest, <name>@<n>, <name>@sha256:<hex>.
 
 Client:
-  sigcurl log add <url> <log-pubkey>       trust a log (add several)
+  sigcurl log add <url> <log-pubkey>       trust a log (add several); a key or a
+           [--old <key> --since <time>]    file holding it; --old: its key before
+                                           its switch, counted for what it signed
+                                           before --since
   sigcurl log list
   sigcurl quorum <n>|auto                  logs that must agree (default auto: all of up
                                          to 3 logs, two thirds of more)
@@ -208,8 +211,13 @@ export async function main(argv: string[]): Promise<number> {
       if (a.pos[1] === "add") {
         const url = a.pos[2];
         const key = pubArg(a.pos[3]);
-        if (!url || !key) throw new Error("sigcurl log add <url> <log key, or a file holding it>");
-        cfg.logs = [...cfg.logs.filter((l) => l.url !== url), { url: url.replace(/\/$/, ""), key }];
+        if (!url || !key) throw new Error("sigcurl log add <url> <log key, or a file holding it> [--old <key> --since <time>]");
+        // the node's keys from before its switch, and when it switched
+        const old = (a.flags.get("old") ?? []).map((k) => pubArg(k) ?? "");
+        if (old.some((k) => !k)) throw new Error("--old: give a key, or a file holding it");
+        const since = flag(a, "since") === undefined ? undefined : /^\d+$/.test(flag(a, "since")!) ? Number(flag(a, "since")) : Date.parse(flag(a, "since")!);
+        if (old.length && (since === undefined || !Number.isSafeInteger(since))) throw new Error("--old needs --since <time of the node's switch, ms or ISO>");
+        cfg.logs = [...cfg.logs.filter((l) => l.url !== url), { url: url.replace(/\/$/, ""), key, ...(old.length ? { old, since } : {}) }];
         home.setConfig(cfg);
       }
       for (const l of cfg.logs) console.log(`${l.url}  ${keyId(l.key)}`);

@@ -27,10 +27,12 @@
   <p class="kicker">curl | sh, witnessed</p>
   <h1>Know nobody swapped the script<br>before you pipe it into <code>sh</code>.</h1>
   <p class="lede"><code>curl … | sh</code> runs whatever one server hands you: maybe a backdoor made for you alone, or a swap that lasts five minutes and leaves no trace. <strong>witcurl</strong> has independent witness servers download the same URL, sign what they got and keep it in a public, append-only log. It runs the script only if everyone got the same bytes, and those bytes have stayed put.</p>
-  <pre class="term"><span class="c"># instead of curl -fsSL https://tailscale.com/install.sh | sh</span>
-witcurl run https://tailscale.com/install.sh   <span class="c"># sandboxed; runs only if every witness got your exact bytes</span>
-witcurl https://sh.rustup.rs | sh              <span class="c"># drop-in for curl | sh</span>
-witcurl alarms --domain tailscale.com          <span class="c"># has anything been swapped here?</span></pre>
+  <pre class="term"><span class="c"># instead of curl -fsSL https://sh.rustup.rs | sh: runs in a sandbox, only if every witness got your exact bytes</span>
+witcurl run https://sh.rustup.rs             <span class="c"># network only through the witnesses: every download, at any depth, too</span>
+witcurl run --net-none https://sh.rustup.rs  <span class="c"># no network at all</span>
+witcurl run --net-raw https://sh.rustup.rs   <span class="c"># the host's network as it is: nothing past the script is checked</span>
+witcurl alarms --domain sh.rustup.rs         <span class="c"># has anything been swapped here?</span></pre>
+  <p class="muted small"><code>witcurl URL | sh</code> still works as a drop-in for <code>curl | sh</code>, but then your shell runs the script outside the sandbox, with your full permissions.</p>
   <p class="cta"><a class="button primary" href="#install">Install witcurl</a> <a class="button" href="#check">Check a URL in the browser</a></p>
 </header>
 

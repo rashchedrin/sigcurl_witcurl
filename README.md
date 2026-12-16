@@ -7,9 +7,18 @@ sigcurl run acme/installer                   # runs only what the author signed 
 witcurl run https://example.com/install.sh   # runs only if a pool of witness servers downloaded the very same bytes, and saved a signed record of it
 ```
 
-`run` runs the script in a sandbox. The drop-in form `witcurl URL | sh`
-(or `sigcurl cat name | sh`) makes the same checks, but then your shell runs
-the script with your full permissions, outside the sandbox.
+`run` runs the script in a sandbox. Choose its network:
+
+```bash
+witcurl run https://sh.rustup.rs             # the default (--net-witnessed): network only through the witnesses; every download, at any depth, is let through only if the nodes got the same bytes
+witcurl run --net-none https://sh.rustup.rs  # no network at all
+witcurl run --net-raw https://sh.rustup.rs   # the host's network as it is; nothing past the script is checked
+```
+
+`sigcurl run` has no network by default (`--net-none`); `--net-raw` gives it
+the host's. The drop-in form `witcurl URL | sh` (or `sigcurl cat name | sh`)
+still works and makes the same checks, but then your shell runs the script
+with your full permissions, outside the sandbox.
 
 ## The job
 

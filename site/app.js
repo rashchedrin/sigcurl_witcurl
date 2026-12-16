@@ -524,7 +524,7 @@ function renderResult(href, hash, results) {
 
   parts.push(h("section", { class: "box cli" },
     h("h3", {}, "The reliable way: let witcurl check it on your machine"),
-    h("pre", {}, `witcurl run ${href}        # sandboxed, runs only if every node got your exact bytes\nwitcurl ${href} | sh       # drop-in for curl | sh\nwitcurl history ${href}`),
+    h("pre", {}, `witcurl run ${href}              # network only through the witnesses (the default)\nwitcurl run --net-none ${href}   # no network at all\nwitcurl run --net-raw ${href}    # the host's network: nothing past the script is checked\nwitcurl history ${href}`),
     h("p", { class: "muted small" }, "witcurl downloads the script itself, asks every node to fetch it at the same time, and runs it only when the bytes you got are the bytes they all got, settled for an hour, with no alarms. ", h("a", { href: "#install" }, "Install it."))));
   box.replaceChildren(...parts);
 }

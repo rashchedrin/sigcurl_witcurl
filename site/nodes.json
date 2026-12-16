@@ -1,5 +1,5 @@
 {
-  "note": "The nodes this page trusts. key: the node's Ed25519 key, the same one witcurl pins. url: the CLI's address (TLS pinned to the key). web: the browser port (CA certificate); answers are checked against key either way. lat/lon: where the VM is, for the map.",
+  "note": "The nodes this page trusts. key: the node's Ed25519 key, the same one witcurl pins. url: the CLI's address (TLS pinned to the key). web: the browser port (CA certificate); answers are checked against key either way. A node without web is in the snapshot only: the browser does not ask it. lat/lon: where the VM is, for the map.",
   "repo": "https://github.com/rashchedrin/sigcurl_witcurl",
   "nodes": [
     {
@@ -9,7 +9,6 @@
       "lat": 59.33,
       "lon": 18.07,
       "url": "https://79.76.42.26",
-      "web": "https://79.76.42.26:8443",
       "key": "bee50b118a993fc8df86d43a9b27198e0fb5bda479906732996015a3d9c921fa"
     },
     {

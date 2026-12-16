@@ -134,7 +134,8 @@ async function fromSnapshot(snap) {
 async function live() {
   $("#live").disabled = true;
   $("#source").textContent = "asking the nodes…";
-  await Promise.all(state.nodes.map(async (n) => {
+  // a node without a browser port keeps what the snapshot said
+  await Promise.all(state.nodes.filter((n) => n.web).map(async (n) => {
     let raw;
     try {
       const [info, sth, alarms] = await Promise.all([call(n, "/v1/info"), call(n, "/v1/sth"), call(n, "/v1/info/alarms?all=1")]);
@@ -401,9 +402,10 @@ async function check(raw, { scroll = true } = {}) {
   $("#url").value = href;
   history.replaceState(null, "", `#check=${encodeURIComponent(href)}`);
   const id = ++checking;
-  box.replaceChildren(h("div", { class: "box" }, h("p", { class: "muted" }, `Asking ${state.nodes.length} nodes about `, code(href), " and checking their signatures and log proofs…")));
+  const live = state.nodes.filter((n) => n.web);
+  box.replaceChildren(h("div", { class: "box" }, h("p", { class: "muted" }, `Asking ${live.length} node${live.length > 1 ? "s" : ""} about `, code(href), " and checking their signatures and log proofs…")));
   if (scroll) box.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  const results = await Promise.all(state.nodes.map((n) => askNode(n, hash)));
+  const results = await Promise.all(live.map((n) => askNode(n, hash)));
   if (id !== checking) return;
   renderResult(href, hash, results);
   renderAlarms();
@@ -425,10 +427,14 @@ function renderResult(href, hash, results) {
     S.current ? h("p", {}, "Current bytes: ", h("code", { class: "hash" }, S.current), S.cur?.size ? ` (${S.cur.size.toLocaleString()} bytes)` : "", ", newest witness ", when(S.newest.time), ".") : "",
     v.lines.map((l) => h("p", {}, l)),
     h("div", { class: "actions" },
-      h("button", { class: "primary", onclick: (e) => fetchNow(href, hash, results, e.target) }, S.ws.length ? "Fetch now on every node" : "Ask the nodes to fetch it"),
+      h("button", { class: "primary", onclick: (e) => fetchNow(href, hash, results, e.target) }, S.ws.length ? "Fetch now" : "Ask the nodes to fetch it"),
       h("span", { class: "muted small", id: "pow-status" }, results.some((r) => r.ok && !r.watched) ? "First fetch of a URL costs about a second of proof of work per node, in your browser." : ""))));
 
   if (failed.length) parts.push(h("div", { class: "box warn-box small" }, failed.map((r) => h("p", {}, `${r.node.name}: ${r.error}`)), failed.some((r) => r.unreachable) ? reachHelp() : ""));
+  // nodes with no browser port: their witnesses still count when another
+  // node's log holds them (witcurl logs every witness it gathers in every log)
+  const offline = state.nodes.filter((n) => !n.web);
+  if (offline.length) parts.push(h("p", { class: "muted small" }, `${offline.map((n) => n.name).join(", ")}: not asked from the browser (no browser port); ${offline.length > 1 ? "their" : "its"} witnesses show here when another node's log holds them, as witcurl logs them in every log.`));
 
   // your own copy
   const yours = h("div", { class: "yours-result" });

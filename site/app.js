@@ -287,24 +287,60 @@ function reachHelp() {
     h("p", {}, "The observatory above still works from the snapshot. To check a URL now, ask the same nodes from your terminal: ", code("witcurl history <url>"), "."));
 }
 
+function blank(n) {
+  return { node: n, ok: false, error: "", unreachable: false, witnesses: [], verdicts: [], alarms: [], watched: false, sth: null, denied: [], via: null };
+}
+
+// a node's two signed answers about the URL, checked against its own key
+async function takeAnswers(r, u, a, hash) {
+  const n = r.node;
+  const c = await V.checkUrlAnswer(u, n.key, hash);
+  r.witnesses = c.witnesses;
+  r.verdicts = c.verdicts;
+  r.watched = c.answer.watched;
+  r.denied = c.answer.denied ?? [];
+  r.sth = u.sth;
+  r.alarms = (await V.checkAlarmsAnswer(a, n.key)).alarms;
+  r.ok = true;
+}
+
 async function askNode(n, hash) {
-  const r = { node: n, ok: false, error: "", unreachable: false, witnesses: [], verdicts: [], alarms: [], watched: false, sth: null, denied: [] };
+  const r = blank(n);
   try {
     const since = Date.now() - HISTORY_MS;
     const [u, a] = await Promise.all([call(n, `/v1/info/url?hash=${hash}&since=${since}`), call(n, `/v1/info/alarms?hash=${hash}&all=1`)]);
-    const c = await V.checkUrlAnswer(u, n.key, hash);
-    r.witnesses = c.witnesses;
-    r.verdicts = c.verdicts;
-    r.watched = c.answer.watched;
-    r.denied = c.answer.denied ?? [];
-    r.sth = u.sth;
-    r.alarms = (await V.checkAlarmsAnswer(a, n.key)).alarms;
-    r.ok = true;
+    await takeAnswers(r, u, a, hash);
   } catch (err) {
     r.error = err.message;
     r.unreachable = err instanceof Unreachable;
   }
   return r;
+}
+
+// The nodes this browser cannot reach answer through one it can: the
+// gateway relays each one's own signed answers (/v1/info/peers), checked
+// here against that node's key, as if it had been asked directly. Peers
+// only look up what they already witnessed; nothing makes them fetch.
+async function askThrough(gate, others, hash) {
+  const out = others.map(blank);
+  try {
+    const since = Date.now() - HISTORY_MS;
+    const j = await call(gate, `/v1/info/peers?hash=${hash}&since=${since}`);
+    await Promise.all(out.map(async (r) => {
+      const got = (j.answers ?? []).find((x) => x.node === r.node.key);
+      try {
+        if (!got) throw new Error(`not a peer of ${gate.name}`);
+        if (got.error) throw new Error(got.error);
+        await takeAnswers(r, got.url, got.alarms, hash);
+        r.via = gate;
+      } catch (err) {
+        r.error = `through ${gate.name}: ${err.message}`;
+      }
+    }));
+  } catch (err) {
+    for (const r of out) r.error = `through ${gate.name}: ${err.message}`;
+  }
+  return out;
 }
 
 // what all the nodes' checked witnesses say about the URL
@@ -403,9 +439,14 @@ async function check(raw, { scroll = true } = {}) {
   history.replaceState(null, "", `#check=${encodeURIComponent(href)}`);
   const id = ++checking;
   const live = state.nodes.filter((n) => n.web);
-  box.replaceChildren(h("div", { class: "box" }, h("p", { class: "muted" }, `Asking ${live.length} node${live.length > 1 ? "s" : ""} about `, code(href), " and checking their signatures and log proofs…")));
+  const others = state.nodes.filter((n) => !n.web);
+  box.replaceChildren(h("div", { class: "box" }, h("p", { class: "muted" }, `Asking ${state.nodes.length} nodes about `, code(href), " and checking their signatures and log proofs…")));
   if (scroll) box.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  const results = await Promise.all(live.map((n) => askNode(n, hash)));
+  const direct = await Promise.all(live.map((n) => askNode(n, hash)));
+  // the rest answer through the first node that did
+  const gate = direct.find((r) => r.ok)?.node;
+  const relayed = !others.length ? [] : gate ? await askThrough(gate, others, hash) : others.map((n) => ({ ...blank(n), error: "no node to answer through" }));
+  const results = [...direct, ...relayed];
   if (id !== checking) return;
   renderResult(href, hash, results);
   renderAlarms();
@@ -431,10 +472,9 @@ function renderResult(href, hash, results) {
       h("span", { class: "muted small", id: "pow-status" }, results.some((r) => r.ok && !r.watched) ? "First fetch of a URL costs about a second of proof of work per node, in your browser." : ""))));
 
   if (failed.length) parts.push(h("div", { class: "box warn-box small" }, failed.map((r) => h("p", {}, `${r.node.name}: ${r.error}`)), failed.some((r) => r.unreachable) ? reachHelp() : ""));
-  // nodes with no browser port: their witnesses still count when another
-  // node's log holds them (witcurl logs every witness it gathers in every log)
-  const offline = state.nodes.filter((n) => !n.web);
-  if (offline.length) parts.push(h("p", { class: "muted small" }, `${offline.map((n) => n.name).join(", ")}: not asked from the browser (no browser port); ${offline.length > 1 ? "their" : "its"} witnesses show here when another node's log holds them, as witcurl logs them in every log.`));
+  // nodes with no browser port answered through another: say so
+  const via = results.filter((r) => r.via);
+  if (via.length) parts.push(h("p", { class: "muted small" }, `${via.map((r) => r.node.name).join(", ")} answered through ${via[0].via.name}, which relays ${via.length > 1 ? "their" : "its"} own signed answers; your browser checked them against ${via.length > 1 ? "their" : "its"} keys. Nodes fetch only when asked directly, so “Fetch now” asks ${state.nodes.filter((n) => n.web).map((n) => n.name).join(", ")}.`));
 
   // your own copy
   const yours = h("div", { class: "yours-result" });
@@ -475,7 +515,7 @@ function renderResult(href, hash, results) {
         const w = S.latest.get(r.node.key);
         return h("tr", {},
           h("td", {}, r.node.name),
-          h("td", {}, r.ok ? h("span", { class: "ok", title: `signed head of ${r.sth.size} entries; every witness checked by signature and Merkle proof` }, "✓ verified") : h("span", { class: "warn" }, r.error)),
+          h("td", {}, r.ok ? h("span", { class: "ok", title: `signed head of ${r.sth.size} entries; every witness checked by signature and Merkle proof` }, r.via ? `✓ verified, via ${r.via.name}` : "✓ verified") : h("span", { class: "warn" }, r.error)),
           h("td", {}, r.ok ? (r.watched ? "yes, re-checks every ~10 min" : "no") : ""),
           h("td", {}, w ? hashEl(w.content) : "—"),
           h("td", {}, w ? when(w.time) : ""));
@@ -509,7 +549,8 @@ function solve(prefix, bits) {
 async function fetchNow(href, hash, results, button) {
   button.disabled = true;
   const status = $("#pow-status");
-  const out = await Promise.all(results.filter((r) => r.ok).map(async (r) => {
+  // only nodes this browser reaches fetch: a relay never makes a peer fetch
+  const out = await Promise.all(results.filter((r) => r.ok && !r.via).map(async (r) => {
     const n = r.node;
     try {
       const info = await call(n, "/v1/info");

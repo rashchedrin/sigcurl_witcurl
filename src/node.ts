@@ -114,8 +114,16 @@ const WITNESS: Limit = { budget: 20, windowMs: 60_000 };
 const INFO: Limit = { budget: 300, windowMs: 60_000 }; // free questions
 const NEW_WATCH: Limit = { budget: NEW_WATCHES_PER_IP_DAY, windowMs: 24 * 3600_000 };
 const BLOB_MB: Limit = { budget: 512, windowMs: 60_000 }; // megabytes served
+// questions this node relays to its peers (/v1/info/peers), from all clients
+// together, so a page cannot turn the network into a crowd of askers
+const PEER_PULLS: Limit = { budget: 120, windowMs: 60_000 };
+const PEER_CACHE_MS = 60_000;
 
 export type Peer = { url: string; key: string };
+
+// a peer's own signed answers about a url, relayed as they came: the asker
+// checks them against that peer's key, so the relay cannot change them
+export type PeerAnswer = { node: string; url?: unknown; alarms?: unknown; error?: string };
 
 export type Equivocation = { log: string; a: STH; b: STH; why: string };
 
@@ -155,6 +163,7 @@ export class LogNode {
   watched = new Map<string, Watch>();
   info = new InfoIndex();
   private answers = new Map<string, { head: string; body: string; etag: string }>();
+  private relayed = new Map<string, { at: number; got: Promise<PeerAnswer> }>(); // peer + question -> its answer
   now: () => number = Date.now;
 
   constructor(dir: string, peers: Peer[] = [], opts: Partial<NodeOpts> | boolean = {}) {
@@ -384,7 +393,52 @@ export class LogNode {
     // the public log holds the origin and the url's hash, never the url
     const body: WitnessBody = { kind: "witness", origin: new URL(url).origin, url_hash: key, content, size, signer: this.key.pub, time: at, ...(ip ? { ip } : {}) };
     const r = this.submit(seal(body, this.key.priv));
+    void this.share(this.entries[r.index]);
     return { witness: this.entries[r.index], index: r.index };
+  }
+
+  // A new witness of ours goes into every peer's log too, as witcurl does
+  // with the witnesses it gathers. A peer only appends it (check: signed by
+  // a peer it knows, fresh); it never fetches anything because of it.
+  async share(e: Envelope): Promise<void> {
+    registerPins(this.peers);
+    await Promise.all(this.peers.map((p) =>
+      nodeFetch(`${p.url}/v1/submit`, { method: "POST", body: JSON.stringify(e), headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(15_000) })
+        .then((r) => r.body?.cancel())
+        .catch(() => undefined), // a peer that is down gets it from the next witcurl user
+    ));
+  }
+
+  // What the peers already know about a url hash: each peer's own signed
+  // answers (/v1/info/url and its alarms), asked through this node for a
+  // page that can reach only this node. Read-only questions: no peer fetches
+  // or watches anything because of them. Kept a minute; PEER_PULLS caps them.
+  async peerAnswers(hash: string, since: number): Promise<PeerAnswer[]> {
+    registerPins(this.peers);
+    const t = this.now();
+    for (const [k, v] of this.relayed) if (t - v.at > PEER_CACHE_MS) this.relayed.delete(k);
+    return Promise.all(this.peers.map((p) => {
+      const k = `${p.key} ${hash} ${since}`;
+      const hit = this.relayed.get(k);
+      if (hit) return hit.got;
+      if (!this.limiter.take("peer-pulls", { budget: PEER_PULLS.budget * this.opts.limitScale, windowMs: PEER_PULLS.windowMs })) {
+        return Promise.resolve({ node: p.key, error: "this node relays few questions a minute; try again soon" });
+      }
+      const ask = async (path: string): Promise<unknown> => {
+        const r = await nodeFetch(`${p.url}${path}`, { signal: AbortSignal.timeout(10_000) });
+        const j = JSON.parse((await readCapped(r, 4 << 20)).toString()) as { error?: string };
+        if (!r.ok) throw new Error(j.error ?? `HTTP ${r.status}`);
+        return j;
+      };
+      const got: Promise<PeerAnswer> = Promise.all([ask(`/v1/info/url?hash=${hash}&since=${since}`), ask(`/v1/info/alarms?hash=${hash}&all=1`)])
+        .then(([url, alarms]) => ({ node: p.key, url, alarms }))
+        .catch((err) => {
+          this.relayed.delete(k); // an error is not kept
+          return { node: p.key, error: (err as Error).message };
+        });
+      this.relayed.set(k, { at: t, got });
+      return got;
+    }));
   }
 
   // A witness request, by tier (pow.ts): a refresh of a url this node
@@ -649,6 +703,11 @@ export class LogNode {
           const proven = [...new Set([...witnesses, ...verdicts])].map((i) => ({ index: i, entry: this.entries[i], proof: this.tree.inclusion(i, sth.size).map((x) => x.toString("hex")) }));
           return signAnswer(a, this.key, sth, proven);
         };
+      } else if (kind === "peers") {
+        const hash = ask("hash") ?? "";
+        if (!isHex(hash, 32)) throw new Error("bad hash");
+        const since = Math.floor((Number(ask("since") ?? 0) || 0) / SINCE_STEP_MS) * SINCE_STEP_MS;
+        return send(res, 200, { answers: await this.peerAnswers(hash, since) });
       } else if (kind === "alarms") {
         const f = { domain: ask("domain"), ip: ask("ip"), key: ask("hash"), since: ask("since") === undefined ? undefined : Number(ask("since")), all: ask("all") === "1" };
         key = `alarms ${JSON.stringify(f)}`;
@@ -787,9 +846,10 @@ export class LogNode {
 }
 
 // What a web page may ask from any origin (CORS): the tree head, the node's
-// info and its free signed answers, and witness requests. Nodes keep no
+// info and its free signed answers (its peers' too, relayed), and witness
+// requests. Nodes keep no
 // cookies or sessions, so "*" shows a page nothing that curl could not get.
-const BROWSER_PATH = /^\/v1\/(sth|info|info\/(url|alarms|urls)|witness)$/;
+const BROWSER_PATH = /^\/v1\/(sth|info|info\/(url|alarms|urls|peers)|witness)$/;
 
 export function browserPath(req: http.IncomingMessage): boolean {
   return BROWSER_PATH.test(new URL(req.url ?? "/", "http://x").pathname);

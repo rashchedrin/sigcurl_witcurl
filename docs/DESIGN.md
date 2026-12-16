@@ -94,6 +94,14 @@ A quick tour, on one machine:
   log that contradict each other prove that the log showed different histories
   to different parties (equivocation). That log is then excluded, and the
   release is refused.
+- **Relayed answers.** A node relays its peers' own signed answers about a
+  URL (`GET /v1/info/peers?hash=`: each peer's `/v1/info/url` and alarms,
+  unchanged). The website uses this to hear from nodes it cannot reach
+  directly through one it can; it checks each answer against that peer's
+  key, so the relay can withhold an answer but not change one. These are
+  read-only questions: a peer looks up what it already witnessed and fetches
+  nothing. A node keeps each relayed answer a minute and relays at most 120
+  questions a minute for all askers together.
 - **Lockfile.** `sigcurl.lock` pins the publisher, version, content hash and
   event hash of each package. sigcurl refuses:
   - a different publisher;
@@ -182,7 +190,10 @@ separate from sigcurl on purpose, because its guarantees are weaker.
    at most once per minute, however many clients ask.
 3. Each node signs a *witness* record ("at time T, this URL served bytes with
    sha256 H") and appends the record to its
-   log. Every witness is then cross-logged on every node.
+   log. Every witness is then cross-logged on every node: witcurl submits
+   each one it gathers to every log, and a node also passes its own new
+   witnesses (asked for, or its own re-checks) to its peers' logs. A peer
+   only appends what it is given; nothing it is given makes it fetch.
 4. witcurl mirrors the logs. It checks that each witness is in them, using
    consistency and inclusion proofs, and gossips the tree heads (STHs).
 5. It looks up moderator marks on those bytes.
